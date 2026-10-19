@@ -1,6 +1,3 @@
-# Installs VOID for Windows: type "void" in Win+R or any terminal, or use the desktop / Start menu shortcut.
-#   irm https://raw.githubusercontent.com/kelcum/void/main/install.ps1 | iex
-# Lives in %USERPROFILE%\.void (not AppData, which sandboxed/packaged apps can redirect).
 & {
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -10,14 +7,12 @@ New-Item -ItemType Directory -Force -Path $dest | Out-Null
 $folder = Get-Item -LiteralPath $dest -Force
 $folder.Attributes = ($folder.Attributes -band -bnot [IO.FileAttributes]::System) -bor [IO.FileAttributes]::Hidden
 
-# from a cloned repo / unzipped download, or straight from GitHub when run with irm | iex
 foreach ($name in 'void.ps1', 'void.cmd') {
     $local = @("$PSScriptRoot\windows\$name", "$PSScriptRoot\$name") | Where-Object { $PSScriptRoot -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
     if ($local) { Copy-Item -LiteralPath $local -Destination $dest -Force }
     else { Invoke-WebRequest -UseBasicParsing -Uri "$repoRaw/windows/$name" -OutFile (Join-Path $dest $name) }
 }
 
-# icon: purple->cyan rounded square with a black hole in the middle
 Add-Type -AssemblyName System.Drawing
 function New-IconBitmap([int]$s) {
     $bmp = New-Object Drawing.Bitmap $s, $s, ([Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -37,7 +32,6 @@ function New-IconBitmap([int]$s) {
     $g.Dispose()
     $bmp
 }
-# 256px as PNG, smaller sizes as classic 32-bit bitmaps (what every Windows version reads)
 function Get-IconEntry([int]$s) {
     $bmp = New-IconBitmap $s
     $ms = New-Object IO.MemoryStream
@@ -77,21 +71,18 @@ foreach ($e in $entries) { $bw.Write([byte[]]$e) }
 $bw.Flush()
 [IO.File]::WriteAllBytes((Join-Path $dest 'void.ico'), $ms.ToArray())
 
-# launcher in WindowsApps - already on PATH, so "void" works right away (no sign-out needed)
 $apps = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
 if (Test-Path -LiteralPath $apps) {
     Set-Content -LiteralPath (Join-Path $apps 'void.cmd') -Encoding ASCII -Value `
         "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$dest\void.ps1`" %*"
 }
 
-# very early builds put VOID on PATH from AppData - remove that stale entry
 $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
 $old = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
 $kept = @($old -split ';' | Where-Object { $_ -and $_ -notlike '*\AppData\Local\VOID' }) -join ';'
 if ($kept -ne $old.TrimEnd(';')) { $key.SetValue('Path', $kept, [Microsoft.Win32.RegistryValueKind]::ExpandString) }
 $key.Close()
 
-# shortcuts that open straight as admin
 $shell = New-Object -ComObject WScript.Shell
 foreach ($dir in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
     $lnk = Join-Path $dir 'VOID.lnk'
@@ -105,7 +96,6 @@ foreach ($dir in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFold
     $bytes = [IO.File]::ReadAllBytes($lnk); $bytes[0x15] = $bytes[0x15] -bor 0x20; [IO.File]::WriteAllBytes($lnk, $bytes)
 }
 
-# refresh the icon cache so the shortcut shows the new icon
 Start-Process ie4uinit.exe -ArgumentList '-show' -Wait -ErrorAction SilentlyContinue
 
 Write-Host ''

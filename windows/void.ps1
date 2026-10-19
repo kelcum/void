@@ -1,12 +1,4 @@
-﻿<#
-    VOID - send your junk to the void
-    Personal Windows cleanup + app utility.
-    Ideas borrowed from Mole (github.com/tw93/Mole); the Toolbox launches other open-source GitHub tools.
-
-    void             open the menu
-    void <command>   jump straight to a tool   (void help for the list)
-#>
-param([string]$Command = '', [switch]$SelfTest, [switch]$Preview, [switch]$Screens)
+﻿param([string]$Command = '', [switch]$SelfTest, [switch]$Preview, [switch]$Screens)
 
 $VoidVersion  = '1.4'
 $VoidHome     = $PSScriptRoot
@@ -47,7 +39,6 @@ if ($Command -and -not $Commands.Contains($Command)) {
     exit 1
 }
 
-# ── admin ──────────────────────────────────────────────────────────────
 function Test-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     (New-Object Security.Principal.WindowsPrincipal $id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -64,11 +55,9 @@ if (-not $SelfTest -and -not $Preview -and -not $Screens -and -not (Test-Admin))
     exit
 }
 
-# ── look ───────────────────────────────────────────────────────────────
 $Host.UI.RawUI.WindowTitle = "VOID $VoidVersion"
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
-# careful: PowerShell names are case-insensitive - never use $r / $e / $p / $bold-style locals
 $E     = [char]27
 $R     = "$E[0m"
 $Bold  = "$E[1m"
@@ -131,7 +120,6 @@ function Get-Pad([int]$w) { ' ' * [Math]::Max([int](((Get-Width) - $w) / 2), 0) 
 function Set-Cursor([bool]$on) { try { [Console]::CursorVisible = $on } catch {} }
 function Get-VisLen([string]$s) { ($s -replace "$E\[[0-9;]*m", '').Length }
 
-# theme gradient across the text; Shine adds a white glow centred on that column
 function Get-Gradient([string]$Text, [int]$Offset = 0, [int]$Span = 0, [double]$Shine = -99) {
     if (-not $Span) { $Span = $Text.Length }
     $den = [Math]::Max($Span - 1, 1)
@@ -150,8 +138,6 @@ function Get-Gradient([string]$Text, [int]$Offset = 0, [int]$Span = 0, [double]$
     $sb.Append($R).ToString()
 }
 
-# 0-100 bar: theme gradient when fine, yellow when high, red when critical.
-# -HighIsGood flips that for scores (like health) where a full bar is the good case.
 function Get-Meter([double]$Pct, [int]$W = 24, [switch]$HighIsGood) {
     $Pct = [Math]::Min([Math]::Max($Pct, 0), 100)
     $fill = [int][Math]::Round($W * $Pct / 100)
@@ -173,7 +159,6 @@ function Get-Spark([double[]]$Values) {
     $sb.Append($R).ToString()
 }
 
-# rounded panel with a gradient border; Body lines should fit in W-4 visible chars
 function Get-Box([string]$Title, [string[]]$Body, [int]$W = $BlockW) {
     $inner = $W - 2
     $lines = New-Object System.Collections.Generic.List[string]
@@ -192,7 +177,6 @@ function Get-Box([string]$Title, [string[]]$Body, [int]$W = $BlockW) {
     $lines
 }
 
-# key hints drawn as little buttons: Get-Keys 'q','quit','enter','open'
 function Get-Keys([string[]]$Pairs) {
     $sb = New-Object Text.StringBuilder
     for ($i = 0; $i -lt $Pairs.Count; $i += 2) {
@@ -201,7 +185,6 @@ function Get-Keys([string[]]$Pairs) {
     $sb.ToString()
 }
 
-# paints a whole row in the selection colour (re-applied after every colour reset inside the text)
 function Format-Selected([string]$Text, [int]$W) {
     $pad = [Math]::Max($W - (Get-VisLen $Text), 0)
     "$SelBg" + $Text.Replace($R, "$R$SelBg") + (' ' * $pad) + $R
@@ -266,7 +249,6 @@ function Confirm-Action([string]$q) {
     }
 }
 
-# Line input that also understands Esc (returns $null).
 function Read-Line([string]$label) {
     Out-Text "$script:P  $($Col.Acc)$label ▸$R "
     Set-Cursor $true
@@ -282,7 +264,6 @@ function Read-Line([string]$label) {
     }
 }
 
-# one frame of the picker: visible rows, scroll hints, footer and key bar
 function Get-PickerLines($Items, [int]$Pos, [int]$Off, [int]$View, [scriptblock]$Footer, [string]$Keys, [switch]$Single) {
     $n = $Items.Count
     $end = [Math]::Min($Off + $View, $n) - 1
@@ -302,8 +283,6 @@ function Get-PickerLines($Items, [int]$Pos, [int]$Off, [int]$View, [scriptblock]
     "$script:P  $Keys"
 }
 
-# Arrow-key picker (Mole-style). Items need .Text (max ~62 visible chars) and .On.
-# Footer gets (items, cursor index). Multi: returns $true/$false. -Single: returns the index, or -1 on Esc.
 function Select-Items([string]$Title, $Items, [string]$Hint = '', [scriptblock]$Footer = $null, [switch]$Single) {
     $Items = @($Items)
     $n = $Items.Count
@@ -357,18 +336,15 @@ function Move-ToRecycleBin([string]$Path) {
     }
 }
 
-# ── system data ────────────────────────────────────────────────────────
 $UninstallKeys = @(
     'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
     'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
     'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
 )
-# Stuff Windows, games and drivers need - never offered for removal.
 $Protected = 'Visual C\+\+|Desktop Runtime|\.NET|Graphics Driver|HD Audio Driver|PhysX|Realtek|Intel\(R\)|Chipset|WebView2|^Microsoft Edge$|GameInput|Update Health'
 
 $Browsers = "$env:LOCALAPPDATA\Google\Chrome\User Data", "$env:LOCALAPPDATA\Microsoft\Edge\User Data", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data"
 $JunkSpots = @(
-    # 'claude' keeps Claude Code's live session files
     @{ Name = 'Your temp files';             Paths = @($env:TEMP); Skip = @('claude') }
     @{ Name = 'Windows temp files';          Paths = @("$env:SystemRoot\Temp") }
     @{ Name = 'Crash dumps';                 Paths = @("$env:LOCALAPPDATA\CrashDumps") }
@@ -416,12 +392,10 @@ function Update-AppIndex {
             Key       = $_.PSPath
         }
     })
-    # one row per name, preferring the entry with a silent uninstaller
     $script:Apps = @($script:AllEntries | Sort-Object Name, @{ e = { -not $_.Quiet } } |
         Group-Object Name | ForEach-Object { $_.Group[0] } | Sort-Object Name)
 }
 
-# a path we can't read counts as existing - never call something "gone" just because it's locked
 function Test-Exists([string]$Path) { try { Test-Path -LiteralPath $Path -ErrorAction Stop } catch { $true } }
 
 function Get-FolderBytes([string]$Path, $Skip) {
@@ -463,7 +437,6 @@ function Measure-JunkSpot($Spot) {
 }
 function Measure-Junk { @($JunkSpots | ForEach-Object { Measure-JunkSpot $_ }) }
 
-# '"C:\x y\un.exe" /S' -> 'C:\x y\un.exe', '/S'
 function Split-Command([string]$Cmd) {
     $Cmd = $Cmd.Trim()
     if ($Cmd -match '^"([^"]+)"\s*(.*)$') { $exe = $Matches[1]; $arg = $Matches[2] }
@@ -476,7 +449,6 @@ function Split-Command([string]$Cmd) {
     return $exe, $arg
 }
 
-# ── intro / outro ──────────────────────────────────────────────────────
 function Write-Logo([int]$Row, [double]$Shine = -99) {
     $lp = Get-Pad $Logo[0].Length
     for ($i = 0; $i -lt $Logo.Count; $i++) {
@@ -486,7 +458,6 @@ function Write-Logo([int]$Row, [double]$Shine = -99) {
     }
 }
 
-# a beam of light opens where the logo will appear
 function Show-Portal([int]$Row) {
     $w = 60; $pad = Get-Pad $w
     for ($half = 1; $half -le $w / 2; $half += 3) {
@@ -497,7 +468,6 @@ function Show-Portal([int]$Row) {
     }
 }
 
-# the logo decodes out of static
 function Show-LogoDecrypt([int]$Row) {
     $w = $Logo[0].Length; $pad = Get-Pad $w; $frames = 18
     for ($f = 0; $f -le $frames; $f++) {
@@ -593,7 +563,6 @@ function Show-Outro {
     Start-Sleep -Milliseconds 450
 }
 
-# ── main screen ────────────────────────────────────────────────────────
 $Menu = @(
     @{ Key = '1'; Name = 'Clean junk';        Cmd = 'clean';      Run = { Invoke-Clean };          Desc = 'temp files, browser + Discord caches, crash dumps, update leftovers' }
     @{ Key = '2'; Name = 'Uninstall apps';    Cmd = 'uninstall';  Run = { Invoke-UninstallMenu };  Desc = 'search, pick, remove - then sweep the folders they leave behind' }
@@ -690,7 +659,6 @@ function Show-Main([switch]$Full) {
     Out-Text "$($lines[-1])$E[K$E[J"
 }
 
-# waits for a key while a shine sweeps across the logo
 function Read-MainKey {
     $shine = -10.0
     while ($true) {
@@ -711,7 +679,6 @@ function Show-Commands {
     Wait-Back
 }
 
-# ── 1. clean junk ──────────────────────────────────────────────────────
 function Invoke-Clean {
     Show-Title 'Clean junk'
     Info 'measuring...'
@@ -731,7 +698,7 @@ function Invoke-Clean {
             foreach ($path in $it.Paths) {
                 Get-ChildItem -LiteralPath $path -Force -ErrorAction SilentlyContinue |
                     Where-Object { $it.Skip -notcontains $_.Name } |
-                    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue   # files in use are skipped
+                    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
             }
             foreach ($s in $it.Svc) { Start-Service $s -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
         }
@@ -746,7 +713,6 @@ function Invoke-Clean {
     Wait-Back
 }
 
-# ── 2. uninstall (+ leftovers) ─────────────────────────────────────────
 function Wait-ForRemoval([string]$Key, [int]$Seconds = 90) {
     $i = 0
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -758,7 +724,6 @@ function Wait-ForRemoval([string]$Key, [int]$Seconds = 90) {
     Out-Text "`r$E[K"
 }
 
-# returns $true when the app is gone
 function Invoke-AppUninstall($App) {
     $cmd = if ($App.Quiet) { $App.Quiet } else { $App.Uninstall }
     Info "removing $($App.Name)"
@@ -779,10 +744,10 @@ function Invoke-AppUninstall($App) {
             }
             if ($arg) { $proc = Start-Process -FilePath $exe -ArgumentList $arg -PassThru }
             else      { $proc = Start-Process -FilePath $exe -PassThru }
-            $null = $proc.Handle   # keeps ExitCode readable
+            $null = $proc.Handle
             $proc.WaitForExit()
             $code = $proc.ExitCode
-            Wait-ForRemoval $App.Key   # some uninstallers hand off to a helper and exit early
+            Wait-ForRemoval $App.Key
         }
     } catch {
         Fail "$($App.Name): $($_.Exception.Message)"
@@ -804,7 +769,6 @@ function Get-CleanName([string]$s) {
     ($s -replace '\(.*?\)', '' -replace '\s+version\s+.*$', '' -replace '\s+v?\d+(\.\d+)+.*$', '' -replace '\s+(x64|x86|64-bit|32-bit)$', '').Trim()
 }
 
-# Folders an app leaves behind in AppData / ProgramData / Program Files (exact name matches only).
 function Find-Leftovers($App) {
     $name = Get-CleanName $App.Name
     if ($name.Length -lt 4 -or $name -match $NeverLeftover) { return }
@@ -882,11 +846,9 @@ function Invoke-UninstallMenu {
     }
 }
 
-# ── 3. stuck apps ──────────────────────────────────────────────────────
 function Find-StuckApps {
     foreach ($a in $AllEntries) {
         $why = @()
-        # only judge paths on drives that are actually plugged in
         if ($a.Location -match '^[A-Za-z]:\\' -and (Test-Path -LiteralPath $a.Location.Substring(0, 3))) {
             if (-not (Test-Exists $a.Location)) { $why += 'folder gone' }
         }
@@ -934,7 +896,6 @@ function Invoke-FixStuck {
     Wait-Back
 }
 
-# ── 4. old installers ──────────────────────────────────────────────────
 $InstallerExt = '.exe', '.msi', '.msix', '.msixbundle', '.appx', '.appxbundle', '.iso'
 $ArchiveExt   = '.zip', '.7z', '.rar'
 
@@ -952,7 +913,6 @@ function Invoke-Installers {
             Where-Object { ($InstallerExt + $ArchiveExt) -contains $_.Extension.ToLower() }
     })
     if (-not $files) { Show-Title 'Old installers'; Ok 'no installers lying around'; Wait-Back; return }
-    # pre-tick things that are clearly setup files and at least a day old; portable apps / archives stay unticked
     $items = @($files | Sort-Object Length -Descending | ForEach-Object {
         $ext = $_.Extension.ToLower()
         $setupish = $ext -in '.msi', '.msix', '.msixbundle', '.appx', '.appxbundle', '.iso' -or
@@ -977,7 +937,6 @@ function Invoke-Installers {
     Wait-Back
 }
 
-# ── 5. dev junk ────────────────────────────────────────────────────────
 $AlwaysDevJunk = 'node_modules', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.next', '.nuxt', '.turbo', '.parcel-cache', '.svelte-kit'
 
 function Test-DevJunk([string]$Dir, [string]$Name) {
@@ -1021,7 +980,6 @@ function Invoke-Purge {
         $bytes = Get-FolderBytes $d
         $touched = [IO.Directory]::GetLastWriteTime([IO.Path]::GetDirectoryName($d))
         $show = if ($d.StartsWith($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase)) { '~' + $d.Substring($env:USERPROFILE.Length) } else { $d }
-        # build output and venvs can be what something runs from (Vencord-style mods load from dist, bots from venv)
         $risky  = [IO.Path]::GetFileName($d) -in 'dist', 'build', 'target', '.venv', 'venv', 'env'
         $recent = ((Get-Date) - $touched).TotalDays -lt 7
         [pscustomobject]@{
@@ -1038,7 +996,7 @@ function Invoke-Purge {
     if (-not $picked -or -not $sel) { return }
     Show-Title 'Dev junk'
     foreach ($it in $sel) {
-        & cmd.exe /c rd /s /q "\\?\$($it.Path)" 2>$null   # handles paths longer than 260 chars
+        & cmd.exe /c rd /s /q "\\?\$($it.Path)" 2>$null
         if (Test-Path -LiteralPath $it.Path) { Warn "partly removed (files in use?): $($it.Path)" } else { Ok "deleted $($it.Path)" }
     }
     $total = ($sel | Measure-Object Bytes -Sum).Sum
@@ -1047,13 +1005,11 @@ function Invoke-Purge {
     Wait-Back
 }
 
-# ── 6. live status ─────────────────────────────────────────────────────
 function Get-Num($v) {
     $d = 0.0
     if ([double]::TryParse(([string]$v).Trim(), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { $d } else { $null }
 }
 
-# per-app CPU from the change in processor time since the last frame (much faster than perf counters)
 function Get-TopApps([int]$Cores) {
     $now = [DateTime]::UtcNow
     $prev = $script:PrevCpu
@@ -1164,7 +1120,7 @@ function Show-Status {
     $hasNv = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue)
     $hist  = New-Object System.Collections.Generic.List[double]
     $script:PrevCpu = $null; $script:PrevAt = $null
-    $null = Get-LiveStats $cores $hasNv   # primes the counters and the per-app CPU baseline
+    $null = Get-LiveStats $cores $hasNv
     Show-Title 'Live status'
     $row = Get-Row
     while ($true) {
@@ -1176,7 +1132,6 @@ function Show-Status {
         foreach ($line in $lines) { Out-Line "$script:P$line$E[K" }
         Out-Line "$E[K"
         Out-Text "$script:P  $(Get-Keys 'q', 'back', 'b', 'open btop')$($Col.Dim)$($SpinChars[$hist.Count % $SpinChars.Length]) live$R$E[K$E[J"
-        # always listen for keys between frames - even when gathering stats was slow
         $wait = [Math]::Max(300, 1000 - $sw.ElapsedMilliseconds)
         $tick = [Diagnostics.Stopwatch]::StartNew()
         $leave = $false; $btop = $false
@@ -1197,7 +1152,6 @@ function Show-Status {
     }
 }
 
-# ── 7. disk space ──────────────────────────────────────────────────────
 function Get-SteamGameFolders {
     $root = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
     if (-not $root) { return }
@@ -1244,7 +1198,6 @@ function Show-DiskSpace {
     if ([string]$k.KeyChar -eq 'd') { Invoke-Tool ($Tools | Where-Object Name -eq 'dua') }
 }
 
-# ── 8. optimize ────────────────────────────────────────────────────────
 function Invoke-Optimize {
     $tasks = @(
         [pscustomobject]@{ Name = 'Flush DNS cache';       Hint = "fixes sites that won't load";  On = $true
@@ -1275,7 +1228,6 @@ function Invoke-Optimize {
     Wait-Back
 }
 
-# ── 9. update everything ───────────────────────────────────────────────
 function Invoke-UpdateAll {
     Show-Title 'Update everything'
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
@@ -1296,7 +1248,6 @@ function Invoke-UpdateAll {
     Wait-Back
 }
 
-# ── T. toolbox (open-source GitHub tools, installed on demand with winget) ──
 $Tools = @(
     [pscustomobject]@{ Name = 'btop';          Repo = 'aristocratos/btop4win';         Id = 'aristocratos.btop4win';       Exe = 'btop4win';      Find = '*btop*.exe';        Kind = 'tui'; Args = @();                          Desc = 'the prettiest full-screen system monitor there is' }
     [pscustomobject]@{ Name = 'bottom';        Repo = 'ClementTsang/bottom';           Id = 'Clement.bottom';              Exe = 'btm';           Find = 'btm.exe';           Kind = 'tui'; Args = @();                          Desc = 'graphs for CPU, RAM, network, disks and temps' }
@@ -1374,7 +1325,6 @@ function Invoke-Toolbox {
     }
 }
 
-# ── 0. speed test (github.com/kavehtehrani/cloudflare-speed-cli) ─────────
 $SpeedRepo = 'kavehtehrani/cloudflare-speed-cli'
 $SpeedDir  = Join-Path $VoidHome 'tools\cloudflare-speed-cli'
 
@@ -1397,9 +1347,8 @@ function Get-SpeedRelease {
     [pscustomobject]@{ Tag = $rel.tag_name; Zip = $zip; Sum = $sum }
 }
 
-# it isn't on winget, so: the official Windows build from the project's GitHub releases, checked against its SHA-256
 function Install-SpeedTool($Release) {
-    $ProgressPreference = 'SilentlyContinue'   # the PowerShell 5.1 progress bar makes downloads crawl
+    $ProgressPreference = 'SilentlyContinue'
     $tmp = Join-Path $env:TEMP ('void-speed-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
@@ -1455,8 +1404,6 @@ function Invoke-SpeedTest {
     }
 }
 
-# ── S. suspicious scan ─────────────────────────────────────────────────
-# "GIuychYBxsQ" yes, "GitHubDesktop" / "qBittorrent" no
 function Test-RandomName([string]$s) {
     if (-not $s) { return $false }
     $s = $s.Trim()
@@ -1542,7 +1489,6 @@ function Invoke-SuspiciousScan {
     Wait-Back
 }
 
-# ── V. virus scan ──────────────────────────────────────────────────────
 function Invoke-VirusScan {
     Show-Title 'Virus scan'
     $mb = "$env:ProgramFiles\Malwarebytes\Anti-Malware\Malwarebytes.exe"
@@ -1567,7 +1513,6 @@ function Invoke-VirusScan {
     Wait-Back
 }
 
-# ── H. history ─────────────────────────────────────────────────────────
 function Show-History {
     Show-Title 'History'
     if (-not (Test-Path -LiteralPath $HistoryFile)) {
@@ -1585,7 +1530,6 @@ function Show-History {
     Wait-Back
 }
 
-# ── void remove ────────────────────────────────────────────────────────
 function Remove-Void {
     Show-Title 'Remove VOID'
     Note 'deletes VOID, its shortcuts, the void command, its history and backups'
@@ -1597,7 +1541,6 @@ function Remove-Void {
     foreach ($dir in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
         Remove-Item -LiteralPath (Join-Path $dir 'VOID.lnk') -Force -ErrorAction SilentlyContinue
     }
-    # only wipe the whole folder if it's VOID's own; otherwise just VOID's files
     if ((Split-Path $VoidHome -Leaf) -eq '.void') { Remove-Item -LiteralPath $VoidHome -Recurse -Force -ErrorAction SilentlyContinue }
     else { 'void.ps1', 'void.cmd', 'void.ico', 'history.log', 'settings.json' | ForEach-Object { Remove-Item -LiteralPath (Join-Path $VoidHome $_) -Force -ErrorAction SilentlyContinue } }
     Out-Line
@@ -1605,7 +1548,6 @@ function Remove-Void {
     Start-Sleep -Seconds 2
 }
 
-# ── screens: demo frames with made-up data, used to render the README images ──
 if ($Screens) {
     $env:USERNAME = 'you'
     $script:P = Get-Pad $BlockW
@@ -1666,7 +1608,6 @@ if ($Screens) {
     exit
 }
 
-# ── self test / preview (no input) ─────────────────────────────────────
 if ($SelfTest) {
     $script:P = ''
     $script:Sys = Get-SysInfo; Update-AppIndex; $script:Drives = @(Get-DriveInfo); $script:Junk = Measure-Junk
@@ -1694,7 +1635,6 @@ if ($SelfTest) {
 }
 if ($Preview) { Show-Intro; Show-Main -Full; Out-Line; exit }
 
-# ── go ─────────────────────────────────────────────────────────────────
 if ($Command -eq 'remove') { Remove-Void; exit }
 try {
     Show-Intro

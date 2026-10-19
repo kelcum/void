@@ -1,18 +1,11 @@
 #!/bin/bash
-#
-#  VOID for macOS - send your junk to the void
-#  Same look and tools as the Windows version, rebuilt on stock macOS commands.
-#  Written for the bash 3.2 that ships with macOS, so: no bash 4 features.
-#
-#    void             open the menu
-#    void <command>   jump straight to a tool   (void help for the list)
 
 VOID_VERSION="1.4"
 VOID_HOME="${VOID_HOME:-$HOME/.void}"
 HISTORY_FILE="$VOID_HOME/history.log"
 THEME_FILE="$VOID_HOME/theme"
 BACKUP_DIR="$VOID_HOME/backups"
-export LC_ALL=en_US.UTF-8     # character counts and substrings must be UTF-8 aware
+export LC_ALL=en_US.UTF-8
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 shopt -s extglob nullglob
 
@@ -38,7 +31,6 @@ if [[ $(uname) != Darwin && -z $VOID_TEST ]]; then
 fi
 mkdir -p "$VOID_HOME"
 
-# ── look ───────────────────────────────────────────────────────────────
 E=$'\e'
 R="${E}[0m"; BOLD="${E}[1m"; TRACK="${E}[38;2;58;58;78m"
 C_TEXT="${E}[38;2;235;235;245m"; C_DIM="${E}[38;2;120;120;145m"; C_WHITE="${E}[38;2;255;255;255m"
@@ -80,8 +72,6 @@ term_size() { COLS=$(tput cols 2>/dev/null || echo 100); ROWS=$(tput lines 2>/de
 pad_for() { local n=$(( (COLS - $1) / 2 )); (( n < 0 )) && n=0; printf -v PAD '%*s' "$n" ''; }
 spaces() { printf -v SP '%*s' "$(( $1 > 0 ? $1 : 0 ))" ''; }
 rep() { local s; printf -v s '%*s' "$(( $2 > 0 ? $2 : 0 ))" ''; REP=${s// /$1}; }
-# visible length (colour codes don't count). Splits on ESC and drops each "[...m" -
-# extglob pattern replacement does the same but takes ~0.3s per line on the bash 3.2 macOS ships.
 vislen() {
     local IFS=$E p n=0 first=1
     set -f; local parts=($1); set +f
@@ -94,7 +84,6 @@ vislen() {
 cls() { printf '\e[H\e[2J'; }
 at_row() { printf '\e[%d;1H' "$(( $1 + 1 ))"; }
 
-# theme gradient across the text; shine adds a white glow centred on that column  -> GRAD
 grad() {
     local text=$1 off=${2:-0} span=${3:-0} shine=${4:--99}
     local n=${#text} i ch p cr cg cb d g out=''
@@ -117,7 +106,6 @@ grad() {
     GRAD="$out$R"
 }
 
-# 0-100 bar: theme gradient when fine, yellow when high, red when critical; 3rd arg 1 = high is good  -> METER
 meter() {
     local pct=${1%.*} w=$2 good=${3:-0} fill lvl f t
     [[ $pct =~ ^-?[0-9]+$ ]] || pct=0
@@ -131,7 +119,7 @@ meter() {
     METER="$METER$TRACK$t$R"
 }
 
-spark() {  # values... -> SPARK
+spark() {
     local v i out=''
     for v in "$@"; do
         v=${v%.*}; [[ $v =~ ^[0-9]+$ ]] || v=0
@@ -142,7 +130,6 @@ spark() {  # values... -> SPARK
     SPARK="$out$R"
 }
 
-# rounded panel with a gradient border -> BOX array; body lines should fit in width-4
 box() {
     local title=$1 w=$2; shift 2
     local inner=$(( w - 2 )) line head left right
@@ -162,22 +149,22 @@ box() {
     rep '─' "$inner"; grad "╰${REP}╯"; BOX+=("$GRAD")
 }
 
-keys() {  # key label key label ... -> KEYS (little buttons)
+keys() {
     KEYS=''
     while (( $# >= 2 )); do KEYS+="$PILL $1 $R $C_DIM$2$R   "; shift 2; done
 }
 
-selrow() {  # text width -> SELROW (whole row in the selection colour)
+selrow() {
     vislen "$1"; spaces "$(( $2 - VL ))"
     SELROW="$SEL_BG${1//"$R"/$R$SEL_BG}$SP$R"
 }
 
-limit() {  # text n -> LIMIT (cut with … or pad to n)
+limit() {
     local s=$1 n=$2
     if (( ${#s} > n )); then LIMIT="${s:0:$(( n - 1 ))}…"; else spaces "$(( n - ${#s} ))"; LIMIT="$s$SP"; fi
 }
 
-fmt_kb() {  # kilobytes -> SIZE
+fmt_kb() {
     local k=${1%.*}; [[ $k =~ ^[0-9]+$ ]] || k=0
     if   (( k >= 1073741824 )); then SIZE="$(( k / 1073741824 )).$(( k % 1073741824 * 10 / 1073741824 )) TB"
     elif (( k >= 1048576 ));    then SIZE="$(( k / 1048576 )).$(( k % 1048576 * 10 / 1048576 )) GB"
@@ -185,19 +172,19 @@ fmt_kb() {  # kilobytes -> SIZE
     elif (( k > 0 ));           then SIZE="$k KB"
     else SIZE="0 MB"; fi
 }
-fmt_rate() {  # bytes per second -> RATE
+fmt_rate() {
     local b=${1%.*}; [[ $b =~ ^[0-9]+$ ]] || b=0
     if (( b >= 1048576 )); then RATE="$(( b / 1048576 )).$(( b % 1048576 * 10 / 1048576 )) MB/s"
     elif (( b >= 1024 )); then RATE="$(( b / 1024 )) KB/s"; else RATE="$b B/s"; fi
 }
-fmt_age() {  # epoch seconds -> AGE
+fmt_age() {
     local d=$(( ($(date +%s) - $1) / 86400 ))
     if (( d < 1 )); then AGE=today; elif (( d < 2 )); then AGE=yesterday
     elif (( d < 31 )); then AGE="$d days ago"
     elif (( d < 365 )); then (( d / 30 == 1 )) && AGE='1 month ago' || AGE="$(( d / 30 )) months ago"
     else AGE="$(( d / 365 )).$(( d % 365 * 10 / 365 )) years ago"; fi
 }
-du_kb() {  # paths... -> KB (total size)
+du_kb() {
     local p total=0 k
     for p in "$@"; do
         [[ -e $p ]] || continue
@@ -217,17 +204,14 @@ info() { say '▸' "$C_ACC" "$1"; }
 note() { printf '%s  %s%s%s\n' "$P" "$C_DIM" "$1" "$R"; }
 log_it() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M')" "$1" >> "$HISTORY_FILE" 2>/dev/null; }
 
-# ── terminal + keys ────────────────────────────────────────────────────
 OLD_STTY=''
 screen_on()  { OLD_STTY=$(stty -g 2>/dev/null); stty -echo -icanon min 0 time 1 2>/dev/null; printf '\e[?1049h\e[?25l'; }
 screen_off() { [[ -n $OLD_STTY ]] && stty "$OLD_STTY" 2>/dev/null; OLD_STTY=''; printf '\e[0m\e[?25h\e[?1049l'; }
-cooked() { [[ -n $OLD_STTY ]] && stty "$OLD_STTY" 2>/dev/null; printf '\e[?25h'; }   # for sudo / brew / other tools
+cooked() { [[ -n $OLD_STTY ]] && stty "$OLD_STTY" 2>/dev/null; printf '\e[?25h'; }
 raw()    { stty -echo -icanon min 0 time 1 2>/dev/null; printf '\e[?25l'; }
 
-# one byte from the keyboard, or nothing after 0.1s (stty time 1). bash 3.2's read can't time out
-# in fractions of a second, so this uses dd, which honours the terminal's timeout.
 readbyte() { BYTE=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n'); }
-getkey() {  # -> KEY: up down left right pgup pgdn home end enter esc space backspace, or the character
+getkey() {
     KEY=''
     readbyte; [[ -z $BYTE ]] && return 1
     case $BYTE in
@@ -247,7 +231,6 @@ getkey() {  # -> KEY: up down left right pgup pgdn home end enter esc space back
 }
 wait_key() { until getkey; do :; done; }
 
-# ── screen pieces ──────────────────────────────────────────────────────
 title() {
     cls; term_size; pad_for "$BLOCK_W"; P=$PAD
     grad '◆ VOID'; local left="$GRAD$C_DIM  ›  $R$BOLD$C_TEXT$1$R"
@@ -262,7 +245,7 @@ confirm() {
     printf '%s  %s?%s %s%s%s   %s' "$P" "$C_WARN" "$R" "$C_TEXT" "$1" "$R" "$KEYS"
     while true; do wait_key; case $KEY in y|Y) echo; return 0 ;; n|N|esc) echo; return 1 ;; esac; done
 }
-read_line() {  # label -> LINE; returns 1 on esc
+read_line() {
     printf '%s  %s%s ▸%s ' "$P" "$C_ACC" "$1" "$R"; printf '\e[?25h'; LINE=''
     while true; do
         wait_key
@@ -277,9 +260,6 @@ read_line() {  # label -> LINE; returns 1 on esc
     done
 }
 
-# Arrow-key picker (Mole-style). Fill IT_TEXT (max ~62 visible chars) and IT_ON (1/0) first.
-#   picker "title" "hint" multi|single [footer_fn]    -> returns 0 on enter (PICK = cursor), 1 on esc
-#   footer_fn gets the cursor index and sets FOOT.
 picker() {
     local ttl=$1 hint=$2 mode=$3 footer=$4
     local n=${#IT_TEXT[@]} pos=0 off=0 i row=5 view end mark kb above below all
@@ -332,19 +312,17 @@ picker() {
         esac
     done
 }
-footer_size() {  # uses IT_KB: total of the ticked items
+footer_size() {
     local i t=0; for (( i = 0; i < ${#IT_ON[@]}; i++ )); do (( IT_ON[i] )) && t=$(( t + IT_KB[i] )); done
     fmt_kb "$t"; FOOT="selected: $SIZE"
 }
 
-# move to the Trash through Finder, so "Put Back" works and admin-owned apps get a password prompt
 to_trash() {
     local q=${1//\\/\\\\}; q=${q//\"/\\\"}
     osascript -e "tell application \"Finder\" to delete POSIX file \"$q\"" >/dev/null 2>&1
     [[ ! -e $1 ]]
 }
 
-# ── system data ────────────────────────────────────────────────────────
 sys_info() {
     local v major codename
     v=$(sw_vers -productVersion 2>/dev/null); major=${v%%.*}
@@ -361,11 +339,11 @@ sys_info() {
     SYS_MODEL=$(sysctl -n hw.model 2>/dev/null)
 }
 
-drive_info() {  # DRV_NAME / DRV_SIZE / DRV_FREE (KB): the startup disk plus the first external volume
+drive_info() {
     DRV_NAME=(); DRV_SIZE=(); DRV_FREE=()
     local dev size usedk avail cap mnt name
     while read -r dev size usedk avail cap mnt name; do
-        [[ $size =~ ^[0-9]+$ && $avail =~ ^[0-9]+$ ]] || continue    # skip anything df printed oddly
+        [[ $size =~ ^[0-9]+$ && $avail =~ ^[0-9]+$ ]] || continue
         DRV_NAME+=("${name:-disk}"); DRV_SIZE+=("$size"); DRV_FREE+=("$avail")
     done < <(df -kP "$(data_volume)" 2>/dev/null | awk 'NR==2 {print $1, $2, $3, $4, $5, "-", "Macintosh HD"}'
              df -kP 2>/dev/null | awk '{ i = index($0, "/Volumes/"); if (i) { print $1, $2, $3, $4, $5, "-", substr($0, i + 9); exit } }')
@@ -380,14 +358,13 @@ J_HINT=("apps rebuild these" "" "rebuilds on next build" "re-downloads per devic
 J_DEF=(1 1 1 0 1 1 1 0)
 J_KB=()
 
-measure_spot() {  # index -> J_KB[index]
+measure_spot() {
     local IFS='|'; local paths=(${J_PATHS[$1]}); IFS=$' \t\n'
     du_kb "${paths[@]}"; J_KB[$1]=$KB
 }
 junk_total() { local i t=0; for (( i = 0; i < ${#J_NAME[@]}; i++ )); do (( J_DEF[i] )) && t=$(( t + ${J_KB[i]:-0} )); done; JUNK_KB=$t; }
 
-# ── intro / outro ──────────────────────────────────────────────────────
-write_logo() {  # row [shine]
+write_logo() {
     local row=$1 shine=${2:--99} i s
     pad_for "$LOGO_W"
     for (( i = 0; i < ${#LOGO[@]}; i++ )); do
@@ -395,7 +372,7 @@ write_logo() {  # row [shine]
         grad "${LOGO[i]}" 0 0 "$s"; at_row "$(( row + i ))"; printf '%s%s\e[K' "$PAD" "$GRAD"
     done
 }
-show_portal() {  # a beam of light opens where the logo will appear
+show_portal() {
     local row=$1 half line
     pad_for 60
     for (( half = 1; half <= 30; half += 3 )); do
@@ -403,7 +380,7 @@ show_portal() {  # a beam of light opens where the logo will appear
         grad "$SP$REP" 0 60 30; at_row "$row"; printf '%s%s\e[K' "$PAD" "$GRAD"; sleep 0.014
     done
 }
-show_decrypt() {  # the logo decodes out of static
+show_decrypt() {
     local row=$1 f i j ch s line frames=18
     pad_for "$LOGO_W"
     for (( f = 0; f <= frames; f++ )); do
@@ -435,13 +412,13 @@ show_dissolve() {
         sleep 0.035
     done
 }
-show_type() {  # text colour
+show_type() {
     local i ch
     pad_for "${#1}"; printf '%s%s' "$PAD" "$2"
     for (( i = 0; i < ${#1}; i++ )); do ch=${1:i:1}; printf '%s' "$ch"; [[ $ch != ' ' ]] && sleep 0.007; done
     printf '%s\n' "$R"
 }
-show_bar() {  # pct(0-100) label frame  (drawn on BAR_ROW and the row below)
+show_bar() {
     local w=44 fill spin lab
     fill=$(( w * $1 / 100 ))
     rep '━' "$fill"; grad "$REP" 0 "$w" "$(( ($3 * 2) % (w + 24) - 6 ))"; local bar=$GRAD
@@ -480,7 +457,6 @@ show_outro() {
     at_row 6; show_type 'see you in the void.' "$C_ACC"; sleep 0.45
 }
 
-# ── main screen ────────────────────────────────────────────────────────
 MENU_KEYS=(1 2 3 4 5 6 7 8 9 t s v h '?' 0)
 MENU_NAMES=("Clean junk" "Uninstall apps" "Fix launch items" "Old installers" "Dev junk" "Live status" "Disk space"
             "Optimize" "Update everything" "Toolbox" "Suspicious scan" "Virus check" "History" "Commands" "Speed test")
@@ -532,7 +508,7 @@ move_sel() {
     (( best >= 0 )) && SEL=$best
 }
 
-menu_cell() {  # id selected -> CELL (35 wide)
+menu_cell() {
     local id=$1 w=35 up
     if [[ -z $id ]]; then spaces "$w"; CELL=$SP; return; fi
     if [[ $id =~ ^[A-Z][A-Z]+$ ]]; then rep '─' "$(( w - 5 - ${#id} ))"; CELL="  $BOLD$C_PUR$id$R $TRACK$REP$R  "; return; fi
@@ -544,7 +520,7 @@ menu_cell() {  # id selected -> CELL (35 wide)
     fi
 }
 
-main_lines() {  # -> MAIN array
+main_lines() {
     local i line lp k used
     MAIN=('')
     pad_for "$LOGO_W"; lp=$PAD
@@ -579,7 +555,7 @@ main_lines() {  # -> MAIN array
     keys '↑↓←→' move enter open c "theme: $THEME" q quit; MAIN+=("$P  $KEYS")
 }
 
-show_main() {  # full redraw from the top (no clear, so no flicker)
+show_main() {
     local i
     term_size; pad_for "$BLOCK_W"; P=$PAD
     main_lines
@@ -588,7 +564,7 @@ show_main() {  # full redraw from the top (no clear, so no flicker)
     printf '%s\e[K\e[J' "${MAIN[${#MAIN[@]}-1]}"
 }
 
-read_main_key() {  # waits for a key while a shine sweeps across the logo
+read_main_key() {
     local shine=-10
     while true; do
         getkey && return 0
@@ -605,7 +581,6 @@ do_commands() {
     wait_back
 }
 
-# ── 1. clean junk ──────────────────────────────────────────────────────
 do_clean() {
     local i before after IFS_OLD p
     title 'Clean junk'; info 'measuring...'
@@ -625,7 +600,7 @@ do_clean() {
         else
             IFS_OLD=$IFS; IFS='|'; local paths=(${J_PATHS[i]}); IFS=$IFS_OLD
             for p in "${paths[@]}"; do
-                [[ -d $p ]] && find "$p" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null   # files in use are skipped
+                [[ -d $p ]] && find "$p" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
             done
         fi
         printf '\r\e[K'; ok "${J_NAME[i]} cleaned"
@@ -637,11 +612,8 @@ do_clean() {
     wait_back
 }
 
-# ── 2. uninstall (+ a deep leftover scan) ──────────────────────────────
 lower() { LOWER=$(printf '%s' "$1" | tr 'A-Z' 'a-z'); }
 
-# every app: the usual folders (+ one level of subfolders) and anything Spotlight knows about elsewhere
-# -> APP_PATH APP_NAME APP_BID APP_EXEC APP_CFNAME APP_KB APP_USED (epoch, 0 = never)
 collect_apps() {
     local a list=() v i k line meta
     for a in /Applications/*.app /Applications/*/*.app "$HOME/Applications"/*.app "$HOME/Applications"/*/*.app; do list+=("$a"); done
@@ -652,8 +624,8 @@ collect_apps() {
     APP_PATH=(); APP_NAME=(); APP_BID=(); APP_EXEC=(); APP_CFNAME=(); APP_KB=(); APP_USED=()
     while IFS= read -r a; do
         [[ -d $a/Contents ]] || continue
-        [[ ${a%/*} == *.app* ]] && continue                                  # helpers inside another app
-        [[ $(stat -f %Sf "$a" 2>/dev/null) == *restricted* ]] && continue    # protected by macOS (Safari...)
+        [[ ${a%/*} == *.app* ]] && continue
+        [[ $(stat -f %Sf "$a" 2>/dev/null) == *restricted* ]] && continue
         meta=$(/usr/libexec/PlistBuddy -c Print "$a/Contents/Info.plist" 2>/dev/null | awk -F' = ' '
             /^    CFBundleIdentifier = / {b=$2} /^    CFBundleExecutable = / {x=$2} /^    CFBundleName = / {n=$2}
             END {printf "%s\t%s\t%s", b, x, n}')
@@ -661,8 +633,6 @@ collect_apps() {
         APP_PATH+=("$a"); APP_NAME+=("$(basename "$a" .app)"); APP_BID+=("$v"); APP_EXEC+=("$k"); APP_CFNAME+=("$line")
     done < <(printf '%s\n' "${list[@]}" | sort -u)
     (( ${#APP_PATH[@]} )) || return 0
-    # sizes: Spotlight already knows most of them (instant). The rest get measured in parallel for up to
-    # 5 seconds - adding up every file in something like Xcode takes far longer, so those show "?"
     while IFS= read -r -d '' v || [[ -n $v ]]; do
         if [[ $v =~ ^[0-9]+$ ]]; then APP_KB+=("$(( v / 1024 ))"); else APP_KB+=(-1); fi
     done < <(mdls -raw -name kMDItemPhysicalSize "${APP_PATH[@]}" 2>/dev/null)
@@ -684,7 +654,6 @@ collect_apps() {
         k=0; [[ $v == 20* ]] && k=$(date -j -f '%Y-%m-%d %H:%M:%S %z' "$v" +%s 2>/dev/null || echo 0)
         APP_USED+=("$k")
     done < <(mdls -raw -name kMDItemLastUsedDate "${APP_PATH[@]}" 2>/dev/null)
-    # oldest-used first, like Mole - that's where the forgotten apps are
     local order=() p=() n=() b=() x=() c=() s=() u=()
     while IFS=$'\t' read -r v i; do order+=("$i"); done < <(for i in "${!APP_PATH[@]}"; do printf '%s\t%s\n' "${APP_USED[i]:-0}" "$i"; done | sort -n)
     for i in "${order[@]}"; do
@@ -695,7 +664,7 @@ collect_apps() {
     APP_CFNAME=("${c[@]}"); APP_KB=("${s[@]}"); APP_USED=("${u[@]}")
 }
 
-prune_apps() {  # drop apps that are gone now
+prune_apps() {
     local i p=() n=() b=() x=() c=() s=() u=()
     for i in "${!APP_PATH[@]}"; do
         [[ -e ${APP_PATH[i]} ]] || continue
@@ -706,7 +675,6 @@ prune_apps() {  # drop apps that are gone now
     APP_CFNAME=("${c[@]}"); APP_KB=("${s[@]}"); APP_USED=("${u[@]}")
 }
 
-# everywhere apps leave things behind. The /Library ones are shared by all users and need your password.
 LEFTOVER_DIRS=(
     "$HOME/Library/Application Support" "$HOME/Library/Caches" "$HOME/Library/Preferences" "$HOME/Library/Preferences/ByHost"
     "$HOME/Library/Saved Application State" "$HOME/Library/Containers" "$HOME/Library/Group Containers"
@@ -718,19 +686,16 @@ LEFTOVER_DIRS=(
     "/Library/PrivilegedHelperTools" "/Library/Logs" "/Library/Logs/DiagnosticReports" "/Library/Internet Plug-Ins"
     "/Library/PreferencePanes" "/Library/Audio/Plug-Ins/HAL" "/Library/Audio/Plug-Ins/Components" "/Users/Shared"
 )
-# names too common to match on their own (the bundle id still matches)
 GENERIC_NAMES=' music data app apps cache caches logs log support helper helpers update updater launcher electron main java python node shared temp config settings '
 
-# is this name (lowercase) exactly the bundle id, or the bundle id with a dotted prefix/suffix?
-#   com.hnc.discord.plist, group.com.hnc.discord, com.hnc.discord.helper - yes;  com.hnc.discordcanary - no
 bid_match() { [[ $1 == "$2" || $1 == "$2".* || $1 == *."$2" || $1 == *."$2".* ]]; }
 
-lo_add() {  # path why [kind]
+lo_add() {
     local p=$1 x
     if [[ ${3:-file} == file ]]; then
         [[ -e $p || -L $p ]] || return 0
         [[ $p == "$HOME/.Trash"* || $p == "$VOID_HOME"* ]] && return 0
-        for x in "${LO_PATH[@]}"; do [[ $p == "$x" || $p == "$x"/* ]] && return 0; done   # already covered
+        for x in "${LO_PATH[@]}"; do [[ $p == "$x" || $p == "$x"/* ]] && return 0; done
         du_kb "$p"
     else
         KB=0
@@ -738,12 +703,10 @@ lo_add() {  # path why [kind]
     LO_PATH+=("$p"); LO_KB+=("$KB"); LO_WHY+=("$2"); LO_KIND+=("${3:-file}")
 }
 
-find_leftovers() {  # app index -> appends to LO_PATH LO_KB LO_WHY LO_KIND
+find_leftovers() {
     local i=$1 name=${APP_NAME[$1]} bid lname cand x dup d orig low v sub is_crash m variants=() dirs=("${LEFTOVER_DIRS[@]}")
     lower "${APP_BID[i]}"; bid=$LOWER
     lower "$name"; lname=$LOWER
-    # name variants: the display name, without spaces, and the bundle's own name / executable when they're part of it
-    # (VS Code keeps its data in "Code", not "Visual Studio Code")
     for cand in "$lname" "${lname// /}" "${APP_CFNAME[i]}" "${APP_EXEC[i]}"; do
         lower "$cand"; cand=$LOWER
         (( ${#cand} >= 4 )) || continue
@@ -769,7 +732,6 @@ find_leftovers() {  # app index -> appends to LO_PATH LO_KB LO_WHY LO_KIND
             fi
             [[ -n $WHY ]] && lo_add "$d/$orig" "$WHY"
         done < <(ls -1A "$d" 2>/dev/null | awk '{ print $0 "\t" tolower($0) }')
-        # vendor folders: Application Support/<Vendor>/<App>
         if [[ $d == *"/Application Support" ]]; then
             shopt -s nocaseglob
             for sub in "$d"/*/; do
@@ -781,14 +743,12 @@ find_leftovers() {  # app index -> appends to LO_PATH LO_KB LO_WHY LO_KIND
             shopt -u nocaseglob
         fi
     done
-    # config folders in your home: ~/.name and ~/.config/name
     shopt -s nocaseglob
     for v in "${variants[@]}"; do
         m=("$HOME"/.[${v:0:1}]"${v:1}" "$HOME"/.config/[${v:0:1}]"${v:1}")
         for x in "${m[@]}"; do lo_add "$x" 'config folder'; done
     done
     shopt -u nocaseglob
-    # Spotlight catch-all: anything else named after the bundle id
     if (( ${#bid} >= 8 )); then
         while IFS= read -r x; do
             case $x in "$HOME/Library/Mobile Documents"/*|*.app|*.app/*) continue ;; esac
@@ -796,7 +756,6 @@ find_leftovers() {  # app index -> appends to LO_PATH LO_KB LO_WHY LO_KIND
             lower "${x##*/}"; bid_match "$LOWER" "$bid" && lo_add "$x" spotlight
         done < <(mdfind -name "${APP_BID[i]}" 2>/dev/null)
     fi
-    # installer receipts (pkgutil) and a login item with the app's name
     if (( ${#bid} >= 6 )); then
         while IFS= read -r x; do
             lower "$x"; bid_match "$LOWER" "$bid" && lo_add "$x" 'pkg receipt' receipt
@@ -807,7 +766,7 @@ find_leftovers() {  # app index -> appends to LO_PATH LO_KB LO_WHY LO_KIND
     done < <(osascript -e 'tell application "System Events" to get the name of every login item' 2>/dev/null | tr ',' '\n')
 }
 
-lo_display() {  # index -> DISP (short, readable path)
+lo_display() {
     local p=${LO_PATH[$1]}
     case ${LO_KIND[$1]} in
         receipt) DISP="receipt: $p" ;;
@@ -836,7 +795,7 @@ remove_leftovers() {
                 if osascript -e "tell application \"System Events\" to delete login item \"$p\"" >/dev/null 2>&1; then ok "removed login item $p"; n=$(( n + 1 ))
                 else fail "couldn't remove login item $p"; fi ;;
             *)
-                case $p in   # stop background helpers before their files go
+                case $p in
                     "$HOME/Library/LaunchAgents/"*) launchctl bootout "gui/$(id -u)" "$p" >/dev/null 2>&1 ;;
                     /Library/LaunchAgents/*|/Library/LaunchDaemons/*) cooked; sudo launchctl bootout system "$p" >/dev/null 2>&1; raw ;;
                 esac
@@ -850,7 +809,7 @@ remove_leftovers() {
     log_it "leftovers: cleared $n item(s)"
 }
 
-footer_app() {  # selected size + the app's bundle id and location
+footer_app() {
     local i=${APP_IDX[$1]}
     footer_size; limit "${APP_BID[i]:-no bundle id}  ${APP_PATH[i]/#$HOME/\~}" 44
     FOOT+="   ${C_DIM}${LIMIT}${R}"
@@ -922,14 +881,13 @@ do_uninstall() {
     done
 }
 
-# ── 3. fix launch items ────────────────────────────────────────────────
-plist_program() {  # plist -> PROG (the executable it launches)
+plist_program() {
     PROG=$(/usr/libexec/PlistBuddy -c 'Print :Program' "$1" 2>/dev/null)
     [[ -z $PROG ]] && PROG=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$1" 2>/dev/null)
 }
 launch_dirs() { LAUNCH_DIRS=("$HOME/Library/LaunchAgents" /Library/LaunchAgents /Library/LaunchDaemons); }
 
-remove_launch_item() {  # plist
+remove_launch_item() {
     local f=$1
     mkdir -p "$BACKUP_DIR"; cp "$f" "$BACKUP_DIR/" 2>/dev/null
     if [[ $f == "$HOME"/* ]]; then
@@ -970,7 +928,6 @@ do_fix() {
     wait_back
 }
 
-# ── 4. old installers ──────────────────────────────────────────────────
 do_installers() {
     local files=() f i now ext mt sz
     title 'Old installers'; info 'looking in Downloads and Desktop...'
@@ -983,7 +940,6 @@ do_installers() {
         fmt_kb "$(( sz / 1024 ))"; fmt_age "$mt"; limit "${f##*/}" 34; spaces "$(( 9 - ${#SIZE} ))"
         IT_TEXT+=("$C_TEXT$LIMIT$R$C_DIM$SP$SIZE  $AGE$R"); IT_KB+=("$(( sz / 1024 ))")
         ext=$(printf '%s' "${f##*.}" | tr 'A-Z' 'a-z')
-        # pre-tick real installers that are at least a day old; zips might be something you need
         if [[ $ext != zip ]] && (( now - mt >= 86400 )); then IT_ON+=(1); else IT_ON+=(0); fi
     done
     picker 'Old installers' 'setup files you already ran - picked ones go to the Trash' multi footer_size || return
@@ -996,7 +952,6 @@ do_installers() {
     wait_back
 }
 
-# ── 5. dev junk ────────────────────────────────────────────────────────
 do_purge() {
     local roots=() r d found=() name parent mt now i risky recent
     title 'Dev junk'
@@ -1029,7 +984,6 @@ do_purge() {
         du_kb "$d"; mt=$(stat -f %m "${d%/*}" 2>/dev/null || echo "$now")
         fmt_kb "$KB"; fmt_age "$mt"; limit "${d/#$HOME/\~}" 38; spaces "$(( 9 - ${#SIZE} ))"
         IT_TEXT+=("$C_TEXT$LIMIT$R$C_DIM$SP$SIZE  $AGE$R"); IT_KB+=("$KB")
-        # build output and venvs can be what something runs from - and projects touched this week are probably in use
         risky=0; case ${d##*/} in dist|build|target|.venv|venv|env) risky=1 ;; esac
         recent=0; (( now - mt < 604800 )) && recent=1
         if (( risky )); then NOTES+=('something may run from this - rebuild after'); elif (( recent )); then NOTES+=('project touched this week'); else NOTES+=(''); fi
@@ -1048,7 +1002,6 @@ do_purge() {
 }
 footer_purge() { footer_size; FOOT+="   $C_WARN${NOTES[$1]}$R"; }
 
-# ── 6. live status ─────────────────────────────────────────────────────
 NET_PREV_RX=0; NET_PREV_TX=0; NET_PREV_T=0
 status_stats() {
     local vm now rx tx dt line boot
@@ -1081,7 +1034,7 @@ status_stats() {
         END { for (k in c) printf "%.1f\t%d\t%d\t%s\n", c[k]/(cores>0?cores:1), m[k], n[k], k }' | sort -t$'\t' -k1,1nr -k2,2nr | head -6)
 }
 
-health() {  # -> HEALTH, HEALTH_NOTES
+health() {
     HEALTH=100; HEALTH_NOTES=()
     (( ST_CPU >= 90 )) && { HEALTH=$(( HEALTH - 15 )); HEALTH_NOTES+=('CPU is maxed out'); }
     if (( ST_MEM_PCT >= 90 )); then HEALTH=$(( HEALTH - 20 )); HEALTH_NOTES+=('memory is almost full - close some apps')
@@ -1094,12 +1047,12 @@ health() {  # -> HEALTH, HEALTH_NOTES
     (( HEALTH < 0 )) && HEALTH=0
 }
 
-stat_row() {  # label pct detail [high-is-good] -> ROW
+stat_row() {
     local pct=${2%.*}; meter "$pct" 22 "${4:-0}"
     printf -v ROW '%s%s%-5s%s%4d%%  %s  %s%s%s' "$BOLD" "$C_TEXT" "$1" "$R" "$pct" "$METER" "$C_DIM" "$3" "$R"
 }
 
-status_lines() {  # history... -> STATUS array
+status_lines() {
     local hc hw live=() apps=() n t cpu rss cnt name up
     if (( HEALTH >= 80 )); then hc=$C_GOOD; hw=good; elif (( HEALTH >= 60 )); then hc=$C_WARN; hw=okay; else hc=$C_BAD; hw='needs attention'; fi
     if (( ST_UP_S >= 86400 )); then up="$(( ST_UP_S / 86400 ))d $(( ST_UP_S % 86400 / 3600 ))h"; else up="$(( ST_UP_S / 3600 ))h $(( ST_UP_S % 3600 / 60 ))m"; fi
@@ -1140,7 +1093,6 @@ do_status() {
         for line in "${STATUS[@]}"; do printf '%s%s\e[K\n' "$P" "$line"; done
         keys q back b 'open btop'
         printf '\e[K\n%s  %s%s%s live%s\e[K\e[J' "$P" "$KEYS" "$C_DIM" "${SPIN_CHARS:$(( ${#hist[@]} % 10 )):1}" "$R"
-        # listen for keys the whole time between frames (~1s)
         leave=''
         for (( tick = 0; tick < 8; tick++ )); do
             if getkey; then
@@ -1151,7 +1103,6 @@ do_status() {
     done
 }
 
-# ── 7. disk space ──────────────────────────────────────────────────────
 do_disk() {
     local body=() line kb path k used
     title 'Disk space'; drive_info
@@ -1178,13 +1129,12 @@ do_disk() {
     wait_key; [[ $KEY == d || $KEY == D ]] && run_tool 2
 }
 
-# ── 8. optimize ────────────────────────────────────────────────────────
 O_NAME=("Flush DNS cache" "Free inactive memory" "Refresh Quick Look" "Homebrew cleanup" "Restart Dock & Finder" "Rebuild Spotlight index" "Rebuild 'Open With' menu")
 O_HINT=("fixes sites that won't load" "sudo purge" "fixes stale file previews" "old versions + downloads" "fixes a glitchy Dock" "search is slow for a while" "removes duplicate entries")
 O_DEF=(1 1 1 1 0 0 0)
 O_SUDO=(1 1 0 0 0 1 0)
 
-run_optimize() {  # index
+run_optimize() {
     case $1 in
         0) sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder ;;
         1) sudo purge ;;
@@ -1216,7 +1166,6 @@ do_optimize() {
     wait_back
 }
 
-# ── 9. update everything ───────────────────────────────────────────────
 ensure_brew() {
     command -v brew >/dev/null && return 0
     warn "Homebrew isn't installed - it's how VOID updates apps and installs tools"
@@ -1241,7 +1190,6 @@ do_update() {
     wait_back
 }
 
-# ── T. toolbox (open-source GitHub tools, installed on demand with Homebrew) ──
 T_NAME=(btop bottom dua fastfetch Stats Pearcleaner dupeGuru KnockKnock Mole)
 T_REPO=(aristocratos/btop ClementTsang/bottom Byron/dua-cli fastfetch-cli/fastfetch exelban/stats
         alienator88/Pearcleaner arsenetar/dupeguru objective-see/KnockKnock tw93/Mole)
@@ -1255,12 +1203,12 @@ T_DESC=("the prettiest full-screen system monitor there is" "graphs for CPU, mem
         "find duplicate files, music and photos" "see everything that auto-starts (malware check)"
         "the Mac cleaner that inspired VOID")
 
-tool_ready() {  # index
+tool_ready() {
     if [[ -n ${T_BIN[$1]} ]]; then command -v "${T_BIN[$1]}" >/dev/null
     else [[ -d "/Applications/${T_APP[$1]}.app" || -d "$HOME/Applications/${T_APP[$1]}.app" ]]; fi
 }
 
-run_tool() {  # index
+run_tool() {
     local i=$1
     if ! tool_ready "$i"; then
         title "${T_NAME[i]}"
@@ -1295,7 +1243,6 @@ do_tools() {
 }
 footer_tools() { FOOT="${C_ACC}▸$R $C_TEXT${T_DESC[$1]}$R"; }
 
-# ── 0. speed test (github.com/kavehtehrani/cloudflare-speed-cli) ─────────
 do_speed() {
     local line
     if ! command -v cloudflare-speed-cli >/dev/null; then
@@ -1321,8 +1268,7 @@ do_speed() {
     esac
 }
 
-# ── S. suspicious scan ─────────────────────────────────────────────────
-is_random() {  # "GIuychYBxsQ" yes, "GitHubDesktop" no
+is_random() {
     local s=$1 letters vowels flips
     [[ ${#s} -ge 7 && $s =~ ^[A-Za-z0-9]+$ ]] || return 1
     letters=${s//[^A-Za-z]/}; (( ${#letters} >= 5 )) || return 1
@@ -1373,7 +1319,6 @@ do_scan() {
 }
 footer_scan() { limit "${SCAN_DETAILS[$1]}" 64; FOOT="$C_DIM$LIMIT$R"; }
 
-# ── V. virus check ─────────────────────────────────────────────────────
 do_virus() {
     title 'Virus check'
     note 'macOS already checks every app you open with XProtect - this is a second opinion'; echo
@@ -1386,7 +1331,6 @@ do_virus() {
     fi
 }
 
-# ── H. history ─────────────────────────────────────────────────────────
 do_history() {
     local line
     title History
@@ -1398,7 +1342,6 @@ do_history() {
     wait_back
 }
 
-# ── void remove ────────────────────────────────────────────────────────
 do_remove() {
     local link
     title 'Remove VOID'; note 'deletes VOID, the void command, the desktop launcher, history and backups'; echo
@@ -1411,7 +1354,6 @@ do_remove() {
     echo; ok 'VOID removed - see you in the void.'; sleep 2
 }
 
-# ── demo frames for the README (run from the repo with VOID_TEST=1) ────
 if [[ $CMD == __render ]]; then
     COLS=100; ROWS=40; pad_for "$BLOCK_W"; P=$PAD
     SYS_OS='macOS Sequoia 15.4'; SYS_CPU='Apple M3 Pro'; SYS_CORES=12; SYS_RAM=36
@@ -1427,7 +1369,6 @@ if [[ $CMD == __render ]]; then
     exit 0
 fi
 
-# ── self test: runs the real data collectors once (used by the release workflow on a Mac) ──
 if [[ $CMD == __selftest ]]; then
     COLS=100; ROWS=40; pad_for "$BLOCK_W"; P=$PAD
     echo "bash:   $BASH_VERSION"
@@ -1449,7 +1390,6 @@ if [[ $CMD == __selftest ]]; then
         if (( ${APP_USED[i]:-0} > 0 )); then fmt_age "${APP_USED[i]}"; else AGE='never used'; fi
         echo "app:    ${APP_NAME[i]} | ${APP_BID[i]:-no id} | $SIZE | $AGE | ${APP_PATH[i]}"
     done
-    # deep-scan test: a throwaway fake app with leftovers where real apps leave them, plus look-alikes that must NOT match
     fb=io.github.voidselftest.fakeapp; fn='Fake Void Test'; L="$HOME/Library"
     mkdir -p "$VOID_HOME/$fn.app/Contents" "$L/Application Support/$fn" "$L/Caches/$fb" "$L/Saved Application State/$fb.savedState" \
              "$L/Application Support/FakeVendorVoid/$fn" "$L/Group Containers/ABCDE12345.$fb" "$L/Preferences" "$L/Logs/DiagnosticReports" \
@@ -1472,7 +1412,6 @@ if [[ $CMD == __selftest ]]; then
     exit 0
 fi
 
-# ── go ─────────────────────────────────────────────────────────────────
 if [[ $CMD == remove ]]; then screen_on; trap screen_off EXIT; do_remove; exit 0; fi
 screen_on
 trap 'screen_off' EXIT

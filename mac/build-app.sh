@@ -1,6 +1,4 @@
 #!/bin/bash
-# Builds dist/VOID.app and dist/VOID-macOS.dmg. Needs a Mac (the release workflow runs it on one).
-#   bash mac/build-app.sh 1.3.0
 set -euo pipefail
 VERSION=${1:-dev}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,12 +8,10 @@ APP="$STAGE/VOID.app"
 
 rm -rf "$OUT"; mkdir -p "$STAGE"
 
-# a real applet (not a shell-script bundle), so Finder and Gatekeeper treat it like a normal app
 osacompile -o "$APP" "$ROOT/mac/app/launcher.applescript"
 cp "$ROOT/mac/void.sh" "$APP/Contents/Resources/void.sh"
 chmod +x "$APP/Contents/Resources/void.sh"
 
-# our icon instead of the default script icon
 cp "$ROOT/mac/app/AppIcon.icns" "$APP/Contents/Resources/applet.icns"
 rm -f "$APP/Contents/Resources/Assets.car"
 PLIST="$APP/Contents/Info.plist"
@@ -30,11 +26,9 @@ plist_set CFBundleVersion string "$VERSION"
 plist_set NSAppleEventsUsageDescription string "VOID opens Terminal to run its menu."
 plist_set LSApplicationCategoryType string public.app-category.utilities
 
-# ad-hoc signature: not notarized (that needs a paid Apple developer account), but keeps the bundle intact
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 
-# the classic "drag VOID into Applications" window
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "VOID" -srcfolder "$STAGE" -ov -format UDZO "$OUT/VOID-macOS.dmg"
 rm -rf "$STAGE"

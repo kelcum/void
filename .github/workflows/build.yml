@@ -1,7 +1,5 @@
 name: build
 
-# every push: test both versions on real machines
-# a v* tag: also build VOID.app + the .dmg and publish a release
 on:
   push:
     branches: [main]
