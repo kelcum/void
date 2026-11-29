@@ -1,6 +1,6 @@
 #!/bin/bash
 
-VOID_VERSION="1.4"
+VOID_VERSION="1.5"
 VOID_HOME="${VOID_HOME:-$HOME/.void}"
 HISTORY_FILE="$VOID_HOME/history.log"
 THEME_FILE="$VOID_HOME/theme"
@@ -318,9 +318,23 @@ footer_size() {
 }
 
 to_trash() {
-    local q=${1//\\/\\\\}; q=${q//\"/\\\"}
+    local p=$1 q dest
+    q=${p//\\/\\\\}; q=${q//\"/\\\"}
     osascript -e "tell application \"Finder\" to delete POSIX file \"$q\"" >/dev/null 2>&1
-    [[ ! -e $1 ]]
+    [[ -e $p || -L $p ]] || return 0
+    if [[ $p == "$HOME"/* && -d $HOME/.Trash ]]; then
+        dest="$HOME/.Trash/${p##*/}"
+        [[ -e $dest || -L $dest ]] && dest="$dest $(date +%H.%M.%S)"
+        mv "$p" "$dest" 2>/dev/null
+    fi
+    [[ ! -e $p && ! -L $p ]]
+}
+disposable() {
+    case $1 in
+        "$HOME/Library/Caches/"*|"$HOME/Library/Logs/"*|"$HOME/Library/HTTPStorages/"*|"$HOME/Library/WebKit/"*) return 0 ;;
+        "$HOME/Library/Saved Application State/"*|/var/folders/*|/private/var/folders/*) return 0 ;;
+    esac
+    return 1
 }
 
 sys_info() {
@@ -356,11 +370,43 @@ J_PATHS=("$HOME/Library/Caches" "$HOME/Library/Logs" "$HOME/Library/Developer/Xc
          "$HOME/.Trash")
 J_HINT=("apps rebuild these" "" "rebuilds on next build" "re-downloads per device" "" "redownloaded if needed" "" "empties it for good")
 J_DEF=(1 1 1 0 1 1 1 0)
+J_PROC=('' '' Xcode '' Simulator '' Discord '')
 J_KB=()
+KEEP_CACHES=' com.apple.bird com.apple.cloudd cloudkit com.apple.nsurlsessiond com.apple.akd com.apple.containermanagerd com.apple.icloudhelper com.apple.homed '
+
+open_apps() {
+    local line
+    OPEN_APPS=$'\n'
+    while IFS= read -r line; do lower "$line"; OPEN_APPS+="$LOWER"$'\n'; done < <(lsappinfo list 2>/dev/null |
+        sed -n -e 's/^ *[0-9]*) "\(.*\)" ASN:.*/\1/p' -e 's/.*bundleID="\([^"]*\)".*/\1/p')
+}
+app_open() { [[ $OPEN_APPS == *$'\n'"$1"$'\n'* ]]; }
+keep_cache() {
+    [[ $KEEP_CACHES == *" $1 "* ]] && return 0
+    app_open "$1" && return 0
+    case $1 in
+        google)          app_open 'google chrome' ;;
+        bravesoftware)   app_open 'brave browser' ;;
+        firefox|mozilla) app_open firefox ;;
+        *)               return 1 ;;
+    esac
+}
+cache_entries() {
+    local e
+    CACHE_ENTRIES=()
+    for e in "$1"/* "$1"/.[!.]*; do lower "${e##*/}"; keep_cache "$LOWER" || CACHE_ENTRIES+=("$e"); done
+}
+spot_busy() { [[ -n ${J_PROC[$1]} ]] && pgrep -x "${J_PROC[$1]}" >/dev/null 2>&1; }
 
 measure_spot() {
     local IFS='|'; local paths=(${J_PATHS[$1]}); IFS=$' \t\n'
-    du_kb "${paths[@]}"; J_KB[$1]=$KB
+    if (( $1 == 0 )); then
+        open_apps; cache_entries "${paths[0]}"
+        KB=0; (( ${#CACHE_ENTRIES[@]} )) && KB=$(du -sk "${CACHE_ENTRIES[@]}" 2>/dev/null | awk '{s += $1} END {print s + 0}')
+    else
+        du_kb "${paths[@]}"
+    fi
+    J_KB[$1]=$KB
 }
 junk_total() { local i t=0; for (( i = 0; i < ${#J_NAME[@]}; i++ )); do (( J_DEF[i] )) && t=$(( t + ${J_KB[i]:-0} )); done; JUNK_KB=$t; }
 
@@ -582,21 +628,31 @@ do_commands() {
 }
 
 do_clean() {
-    local i before after IFS_OLD p
+    local i before after IFS_OLD p hint
     title 'Clean junk'; info 'measuring...'
     IT_TEXT=(); IT_ON=(); IT_KB=()
     for i in "${!J_NAME[@]}"; do
         measure_spot "$i"; fmt_kb "${J_KB[i]}"; limit "${J_NAME[i]}" 28; spaces "$(( 9 - ${#SIZE} ))"
-        IT_TEXT+=("$C_TEXT$LIMIT$R$C_DIM$SP$SIZE  ${J_HINT[i]}$R"); IT_ON+=("${J_DEF[i]}"); IT_KB+=("${J_KB[i]}")
+        if spot_busy "$i"; then
+            IT_TEXT+=("$C_TEXT$LIMIT$R$C_DIM$SP$SIZE  $C_WARN${J_PROC[i]} is open - skipped$R"); IT_ON+=(0)
+        else
+            hint=${J_HINT[i]}; (( i == 0 )) && hint='apps rebuild these · open apps are left alone'
+            IT_TEXT+=("$C_TEXT$LIMIT$R$C_DIM$SP$SIZE  $hint$R"); IT_ON+=("${J_DEF[i]}")
+        fi
+        IT_KB+=("${J_KB[i]}")
     done
     picker 'Clean junk' 'pick what to clean - sizes are what VOID found just now' multi footer_size || return
     title 'Clean junk'
     before=$(free_kb)
     for i in "${!J_NAME[@]}"; do
         (( IT_ON[i] )) || continue
+        if spot_busy "$i"; then warn "${J_NAME[i]} skipped: ${J_PROC[i]} is open"; continue; fi
         printf '%s  %s▸%s %scleaning %s...%s' "$P" "$C_ACC" "$R" "$C_TEXT" "${J_NAME[i]}" "$R"
         if [[ ${J_NAME[i]} == Trash ]]; then
             osascript -e 'tell application "Finder" to empty trash' >/dev/null 2>&1
+        elif (( i == 0 )); then
+            open_apps; cache_entries "${J_PATHS[i]}"
+            (( ${#CACHE_ENTRIES[@]} )) && rm -rf "${CACHE_ENTRIES[@]}" 2>/dev/null
         else
             IFS_OLD=$IFS; IFS='|'; local paths=(${J_PATHS[i]}); IFS=$IFS_OLD
             for p in "${paths[@]}"; do
@@ -689,6 +745,18 @@ LEFTOVER_DIRS=(
 GENERIC_NAMES=' music data app apps cache caches logs log support helper helpers update updater launcher electron main java python node shared temp config settings '
 
 bid_match() { [[ $1 == "$2" || $1 == "$2".* || $1 == *."$2" || $1 == *."$2".* ]]; }
+owned_by_other() { local o; for o in "${OTHER_BIDS[@]}"; do bid_match "$1" "$o" && return 0; done; return 1; }
+other_copy() {
+    local j; OTHER_COPY=''
+    lower "${APP_BID[$1]}"; local bid=$LOWER
+    [[ -n $bid ]] || return 1
+    for j in "${!APP_PATH[@]}"; do
+        (( j == $1 )) && continue
+        lower "${APP_BID[j]}"
+        [[ $LOWER == "$bid" && -e ${APP_PATH[j]} ]] && { OTHER_COPY=${APP_PATH[j]}; return 0; }
+    done
+    return 1
+}
 
 lo_add() {
     local p=$1 x
@@ -707,6 +775,12 @@ find_leftovers() {
     local i=$1 name=${APP_NAME[$1]} bid lname cand x dup d orig low v sub is_crash m variants=() dirs=("${LEFTOVER_DIRS[@]}")
     lower "${APP_BID[i]}"; bid=$LOWER
     lower "$name"; lname=$LOWER
+    OTHER_BIDS=()
+    for x in "${!APP_BID[@]}"; do
+        (( x == i )) && continue
+        lower "${APP_BID[x]}"
+        [[ -n $bid && $LOWER == "$bid".* && -e ${APP_PATH[x]} ]] && OTHER_BIDS+=("$LOWER")
+    done
     for cand in "$lname" "${lname// /}" "${APP_CFNAME[i]}" "${APP_EXEC[i]}"; do
         lower "$cand"; cand=$LOWER
         (( ${#cand} >= 4 )) || continue
@@ -723,6 +797,7 @@ find_leftovers() {
         while IFS=$'\t' read -r orig low; do
             [[ -z $orig ]] && continue
             WHY=''
+            owned_by_other "$low" && continue
             if (( ${#bid} >= 6 )) && bid_match "$low" "$bid"; then WHY='bundle id'
             else
                 for v in "${variants[@]}"; do
@@ -753,12 +828,12 @@ find_leftovers() {
         while IFS= read -r x; do
             case $x in "$HOME/Library/Mobile Documents"/*|*.app|*.app/*) continue ;; esac
             [[ $x == "$HOME"/* || $x == /Library/* ]] || continue
-            lower "${x##*/}"; bid_match "$LOWER" "$bid" && lo_add "$x" spotlight
+            lower "${x##*/}"; bid_match "$LOWER" "$bid" && ! owned_by_other "$LOWER" && lo_add "$x" spotlight
         done < <(mdfind -name "${APP_BID[i]}" 2>/dev/null)
     fi
     if (( ${#bid} >= 6 )); then
         while IFS= read -r x; do
-            lower "$x"; bid_match "$LOWER" "$bid" && lo_add "$x" 'pkg receipt' receipt
+            lower "$x"; bid_match "$LOWER" "$bid" && ! owned_by_other "$LOWER" && lo_add "$x" 'pkg receipt' receipt
         done < <(pkgutil --pkgs 2>/dev/null | grep -iF "$bid")
     fi
     while IFS= read -r x; do
@@ -799,10 +874,12 @@ remove_leftovers() {
                     "$HOME/Library/LaunchAgents/"*) launchctl bootout "gui/$(id -u)" "$p" >/dev/null 2>&1 ;;
                     /Library/LaunchAgents/*|/Library/LaunchDaemons/*) cooked; sudo launchctl bootout system "$p" >/dev/null 2>&1; raw ;;
                 esac
-                if to_trash "$p" || { [[ $p == "$HOME"/* || $p == /var/folders/* || $p == /private/var/folders/* ]] && rm -rf "$p" 2>/dev/null && [[ ! -e $p ]]; }; then
-                    ok "cleared $DISP"; n=$(( n + 1 ))
+                if to_trash "$p"; then
+                    ok "trashed $DISP"; n=$(( n + 1 ))
+                elif disposable "$p" && rm -rf "$p" 2>/dev/null && [[ ! -e $p ]]; then
+                    ok "deleted $DISP (cache or temp, nothing to restore)"; n=$(( n + 1 ))
                 else
-                    fail "couldn't remove $DISP"
+                    fail "couldn't move $DISP to the Trash - left it where it is"
                 fi ;;
         esac
     done
@@ -854,9 +931,13 @@ do_uninstall() {
             [[ -n ${APP_BID[i]} ]] && osascript -e "quit app id \"${APP_BID[i]}\"" >/dev/null 2>&1
             if to_trash "${APP_PATH[i]}"; then
                 ok "${APP_NAME[i]} moved to the Trash"; log_it "uninstalled ${APP_NAME[i]}"
-                printf '%s  %sdeep-scanning for leftovers...%s' "$P" "$C_DIM" "$R"
-                find_leftovers "$i"
-                printf '\r\e[K'
+                if other_copy "$i"; then
+                    note "another copy is still installed (${OTHER_COPY/#$HOME/\~}) - its settings stay"
+                else
+                    printf '%s  %sdeep-scanning for leftovers...%s' "$P" "$C_DIM" "$R"
+                    find_leftovers "$i"
+                    printf '\r\e[K'
+                fi
             else
                 fail "${APP_NAME[i]}: couldn't move it (Terminal may need permission to control Finder)"
             fi
@@ -888,8 +969,10 @@ plist_program() {
 launch_dirs() { LAUNCH_DIRS=("$HOME/Library/LaunchAgents" /Library/LaunchAgents /Library/LaunchDaemons); }
 
 remove_launch_item() {
-    local f=$1
-    mkdir -p "$BACKUP_DIR"; cp "$f" "$BACKUP_DIR/" 2>/dev/null
+    local f=$1 copy
+    mkdir -p "$BACKUP_DIR"; copy="$BACKUP_DIR/$(date +%Y%m%d-%H%M%S)-${f##*/}"
+    cp "$f" "$copy" 2>/dev/null && [[ -s $copy ]] || { BACKUP_FAILED=1; return 1; }
+    BACKUP_FAILED=0
     if [[ $f == "$HOME"/* ]]; then
         launchctl bootout "gui/$(id -u)" "$f" >/dev/null 2>&1
         rm -f "$f"
@@ -909,6 +992,7 @@ do_fix() {
     for d in "${LAUNCH_DIRS[@]}"; do
         for f in "$d"/*.plist; do
             plist_program "$f"
+            [[ $PROG == /Volumes/* ]] && continue
             if [[ $PROG == /* && ! -e $PROG ]]; then found+=("$f"); why+=("app gone: ${PROG##*/}"); fi
         done
     done
@@ -922,6 +1006,7 @@ do_fix() {
     for i in "${!found[@]}"; do
         (( IT_ON[i] )) || continue
         if remove_launch_item "${found[i]}"; then ok "removed $(basename "${found[i]}")"; log_it "removed launch item $(basename "${found[i]}")"
+        elif (( BACKUP_FAILED )); then fail "couldn't back up ${found[i]##*/}, so it was left alone"
         else fail "couldn't remove ${found[i]}"; fi
     done
     echo; note "backups: $BACKUP_DIR"
@@ -935,12 +1020,14 @@ do_installers() {
         \( -iname '*.dmg' -o -iname '*.pkg' -o -iname '*.mpkg' -o -iname '*.iso' -o -iname '*.xip' -o -iname '*.zip' \) 2>/dev/null)
     if (( ${#files[@]} == 0 )); then title 'Old installers'; ok 'no installers lying around'; wait_back; return; fi
     IT_TEXT=(); IT_ON=(); IT_KB=(); now=$(date +%s)
+    local mounted tag; mounted=$(hdiutil info 2>/dev/null | sed -n 's/^image-path[[:space:]]*:[[:space:]]*//p')
     for f in "${files[@]}"; do
         sz=$(stat -f %z "$f" 2>/dev/null || echo 0); mt=$(stat -f %m "$f" 2>/dev/null || echo "$now")
         fmt_kb "$(( sz / 1024 ))"; fmt_age "$mt"; limit "${f##*/}" 34; spaces "$(( 9 - ${#SIZE} ))"
-        IT_TEXT+=("$C_TEXT$LIMIT$R$C_DIM$SP$SIZE  $AGE$R"); IT_KB+=("$(( sz / 1024 ))")
+        tag=''; [[ -n $mounted && $'\n'$mounted$'\n' == *$'\n'"$f"$'\n'* ]] && tag="  ${C_WARN}mounted$R"
+        IT_TEXT+=("$C_TEXT$LIMIT$R$C_DIM$SP$SIZE  $AGE$R$tag"); IT_KB+=("$(( sz / 1024 ))")
         ext=$(printf '%s' "${f##*.}" | tr 'A-Z' 'a-z')
-        if [[ $ext != zip ]] && (( now - mt >= 86400 )); then IT_ON+=(1); else IT_ON+=(0); fi
+        if [[ $ext != zip && $ext != iso && -z $tag ]] && (( now - mt >= 86400 )); then IT_ON+=(1); else IT_ON+=(0); fi
     done
     picker 'Old installers' 'setup files you already ran - picked ones go to the Trash' multi footer_size || return
     title 'Old installers'; local n=0
@@ -1002,10 +1089,54 @@ do_purge() {
 }
 footer_purge() { footer_size; FOOT+="   $C_WARN${NOTES[$1]}$R"; }
 
-NET_PREV_RX=0; NET_PREV_TX=0; NET_PREV_T=0
+NET_PREV_RX=0; NET_PREV_TX=0; NET_PREV_T=0; CPU_PREV=''; CPU_PREV_T=0
+now_ms() {
+    NOW_MS=$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000' 2>/dev/null)
+    [[ $NOW_MS =~ ^[0-9]+$ ]] || NOW_MS=$(( $(date +%s) * 1000 ))
+}
+cpu_sample() {
+    local cur dt line
+    cur=$(ps -Aceo pid=,time=,rss=,comm= 2>/dev/null); now_ms; dt=$(( NOW_MS - CPU_PREV_T ))
+    ST_CPU=0; ST_TOP=()
+    if [[ -n $CPU_PREV ]] && (( dt > 0 )); then
+        while IFS= read -r line; do ST_TOP+=("$line"); done < <({ printf '%s\n' "$CPU_PREV"; echo '--'; printf '%s\n' "$cur"; } |
+            awk -v dt="$dt" -v cores="$SYS_CORES" '
+            function secs(t,   n, a, d, x) {
+                d = 0; if (index(t, "-")) { split(t, x, "-"); d = x[1]; t = x[2] }
+                n = split(t, a, ":")
+                if (n == 3) return d * 86400 + a[1] * 3600 + a[2] * 60 + a[3]
+                if (n == 2) return d * 86400 + a[1] * 60 + a[2]
+                return d * 86400 + a[1]
+            }
+            $0 == "--" { now = 1; next }
+            !now { was[$1] = secs($2); next }
+            {
+                pid = $1; t = secs($2); rss = $3; $1 = ""; $2 = ""; $3 = ""; sub(/^ +/, "")
+                d = (pid in was) ? t - was[pid] : t; if (d < 0) d = 0
+                total += d; c[$0] += d; m[$0] += rss; k[$0]++
+            }
+            END {
+                span = dt / 1000 * (cores > 0 ? cores : 1); v = span > 0 ? 100 * total / span : 0; if (v > 100) v = 100
+                printf "%d\n", v
+                for (x in c) printf "%.1f\t%d\t%d\t%s\n", (span > 0 ? 100 * c[x] / span : 0), m[x], k[x], x
+            }' | { IFS= read -r line; echo "$line"; sort -t$'\t' -k1,1nr -k2,2nr | head -6; })
+        ST_CPU=${ST_TOP[0]:-0}; ST_TOP=("${ST_TOP[@]:1}")
+        [[ $ST_CPU =~ ^[0-9]+$ ]] || ST_CPU=0
+    fi
+    CPU_PREV=$cur; CPU_PREV_T=$NOW_MS
+}
+gpu_stats() {
+    local s
+    s=$(ioreg -r -d 1 -w 0 -c IOAccelerator 2>/dev/null | grep -oE '"(Device Utilization %|GPU Activity\(%\)|In use system memory)"=[0-9]+')
+    ST_GPU=$(printf '%s\n' "$s" | sed -n -e 's/^"Device Utilization %"=//p' -e 's/^"GPU Activity(%)"=//p' | sort -n | tail -1)
+    ST_GPU_MEM=$(printf '%s\n' "$s" | sed -n 's/^"In use system memory"=//p' | sort -n | tail -1)
+    [[ $ST_GPU =~ ^[0-9]+$ ]] || ST_GPU=''
+    [[ $ST_GPU_MEM =~ ^[0-9]+$ ]] || ST_GPU_MEM=''
+}
 status_stats() {
     local vm now rx tx dt line boot
-    ST_CPU=$(ps -A -o %cpu= 2>/dev/null | awk -v c="$SYS_CORES" '{s+=$1} END {v=s/(c>0?c:1); if (v>100) v=100; printf "%d", v}')
+    cpu_sample
+    gpu_stats
     vm=$(vm_stat 2>/dev/null)
     ST_MEM_USED=$(printf '%s\n' "$vm" | awk '/page size of/ {ps=$8} /Pages active/ {a=$3} /Pages wired down/ {w=$4}
                   /Pages occupied by compressor/ {c=$5} END {gsub(/\./,"",a); gsub(/\./,"",w); gsub(/\./,"",c); printf "%d", (a+w+c)*ps/1024}')
@@ -1017,8 +1148,8 @@ status_stats() {
     [[ $dsize =~ ^[0-9]+$ && $davail =~ ^[0-9]+$ ]] && (( dsize > 0 )) || { dsize=1; davail=1; }
     ST_DISK_FREE_PCT=$(( davail * 100 / dsize ))
     line=$(netstat -ibn 2>/dev/null | awk '$1 ~ /^en/ && $3 ~ /Link/ {rx+=$7; tx+=$10} END {printf "%d %d", rx, tx}'); set -- $line
-    rx=${1:-0}; tx=${2:-0}; now=$SECONDS; dt=$(( now - NET_PREV_T )); (( dt < 1 )) && dt=1
-    if (( NET_PREV_T > 0 )); then ST_DOWN=$(( (rx - NET_PREV_RX) / dt )); ST_UP=$(( (tx - NET_PREV_TX) / dt )); else ST_DOWN=0; ST_UP=0; fi
+    rx=${1:-0}; tx=${2:-0}; now_ms; now=$NOW_MS; dt=$(( now - NET_PREV_T )); (( dt < 1 )) && dt=1
+    if (( NET_PREV_T > 0 )); then ST_DOWN=$(( (rx - NET_PREV_RX) * 1000 / dt )); ST_UP=$(( (tx - NET_PREV_TX) * 1000 / dt )); else ST_DOWN=0; ST_UP=0; fi
     (( ST_DOWN < 0 )) && ST_DOWN=0; (( ST_UP < 0 )) && ST_UP=0
     NET_PREV_RX=$rx; NET_PREV_TX=$tx; NET_PREV_T=$now
     ST_LOAD=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2, $3, $4}')
@@ -1028,10 +1159,6 @@ status_stats() {
     line=$(pmset -g batt 2>/dev/null | grep -Eo '[0-9]+%;[^;]+' | head -1)
     ST_BATT=${line%%\%*}; ST_BATT_STATE=${line#*; }
     [[ $ST_BATT =~ ^[0-9]+$ ]] || { ST_BATT=''; ST_BATT_STATE=''; }
-    ST_TOP=()
-    while IFS= read -r line; do ST_TOP+=("$line"); done < <(ps -Aceo pcpu=,rss=,comm= 2>/dev/null | awk -v cores="$SYS_CORES" '
-        { cpu=$1; rss=$2; $1=""; $2=""; sub(/^ +/, ""); c[$0]+=cpu; m[$0]+=rss; n[$0]++ }
-        END { for (k in c) printf "%.1f\t%d\t%d\t%s\n", c[k]/(cores>0?cores:1), m[k], n[k], k }' | sort -t$'\t' -k1,1nr -k2,2nr | head -6)
 }
 
 health() {
@@ -1048,26 +1175,33 @@ health() {
 }
 
 stat_row() {
-    local pct=${2%.*}; meter "$pct" 22 "${4:-0}"
-    printf -v ROW '%s%s%-5s%s%4d%%  %s  %s%s%s' "$BOLD" "$C_TEXT" "$1" "$R" "$pct" "$METER" "$C_DIM" "$3" "$R"
+    local pct=${2%.*}; meter "$pct" 22 "${4:-0}"; limit "$3" 32
+    printf -v ROW '%s%s%-5s%s%4d%%  %s  %s%s%s' "$BOLD" "$C_TEXT" "$1" "$R" "$pct" "$METER" "$C_DIM" "$LIMIT" "$R"
 }
 
 status_lines() {
-    local hc hw live=() apps=() n t cpu rss cnt name up
+    local hc hw live=() apps=() n t cpu rss cnt name up hist=("$@")
     if (( HEALTH >= 80 )); then hc=$C_GOOD; hw=good; elif (( HEALTH >= 60 )); then hc=$C_WARN; hw=okay; else hc=$C_BAD; hw='needs attention'; fi
     if (( ST_UP_S >= 86400 )); then up="$(( ST_UP_S / 86400 ))d $(( ST_UP_S % 86400 / 3600 ))h"; else up="$(( ST_UP_S / 3600 ))h $(( ST_UP_S % 3600 / 60 ))m"; fi
-    meter "$HEALTH" 16 1; limit "$hw" 16
-    live+=("${BOLD}${C_TEXT}HEALTH$R $BOLD$hc$HEALTH$R$C_DIM/100$R  $hc$LIMIT$R$METER   ${C_DIM}up $up$R")
-    for n in "${HEALTH_NOTES[@]}"; do live+=("$C_DIM       · $n$R"); done
+    meter "$HEALTH" 22 1
+    live+=("$(printf '%s%sHEALTH%s%s%s%4d%s  %s  %s%s%s · up %s%s' "$BOLD" "$C_TEXT" "$R" "$BOLD" "$hc" "$HEALTH" "$R" "$METER" "$hc" "$hw" "$C_DIM" "$up" "$R")")
+    for n in "${HEALTH_NOTES[@]}"; do live+=("            $C_DIM· $n$R"); done
     live+=('')
     stat_row CPU "$ST_CPU" "$SYS_CORES cores · load ${ST_LOAD%% *}"; live+=("$ROW")
-    spark "$@"; live+=("            $SPARK  ${C_DIM}history$R")
+    if (( ${#hist[@]} > 1 )); then
+        (( ${#hist[@]} > 54 )) && hist=("${hist[@]:$(( ${#hist[@]} - 54 ))}")
+        spark "${hist[@]}"; live+=("$C_DIM   history$R  $SPARK")
+    fi
+    if [[ -n $ST_GPU ]]; then
+        t=''; [[ -n $ST_GPU_MEM ]] && { fmt_kb "$(( ST_GPU_MEM / 1024 ))"; t="$SIZE in use"; }
+        stat_row GPU "$ST_GPU" "$t"; live+=("$ROW")
+    fi
     fmt_kb "$ST_MEM_USED"; local mu=$SIZE; fmt_kb "$ST_MEM_TOTAL"
     stat_row MEM "$ST_MEM_PCT" "$mu / $SIZE"; live+=("$ROW")
     stat_row DISK "$(( 100 - ST_DISK_FREE_PCT ))" "$ST_DISK_FREE_PCT% free"; live+=("$ROW")
     if [[ -n $ST_BATT ]]; then stat_row BATT "$ST_BATT" "$ST_BATT_STATE" 1; live+=("$ROW"); fi
     fmt_rate "$ST_DOWN"; local down=$RATE; fmt_rate "$ST_UP"; limit "$down" 12
-    live+=("${BOLD}${C_TEXT}NET$R          ${C_ACC}▼$R $LIMIT ${C_PUR}▲$R $RATE")
+    live+=("${BOLD}${C_TEXT}NET$R         ${C_ACC}▼$R $LIMIT ${C_PUR}▲$R $RATE")
     printf -v t '%-40s%8s%11s' APP CPU RAM; apps+=("$C_DIM$t$R")
     for t in "${ST_TOP[@]}"; do
         IFS=$'\t' read -r cpu rss cnt name <<< "$t"
@@ -1083,7 +1217,7 @@ status_lines() {
 do_status() {
     local hist=() tick line leave
     title 'Live status'; info 'warming up sensors...'
-    NET_PREV_T=0; status_stats; sleep 1
+    NET_PREV_T=0; CPU_PREV=''; status_stats; sleep 1
     title 'Live status'
     while true; do
         status_stats; health
@@ -1313,6 +1447,7 @@ do_scan() {
             osascript -e "tell application \"System Events\" to delete login item \"${hits[i]}\"" >/dev/null 2>&1 \
                 && { ok "removed login item ${hits[i]}"; log_it "removed login item ${hits[i]}"; } || fail "couldn't remove ${hits[i]}"
         elif remove_launch_item "${hits[i]}"; then ok "removed $(basename "${hits[i]}") (backed up)"; log_it "removed launch item $(basename "${hits[i]}")"
+        elif (( BACKUP_FAILED )); then fail "couldn't back up ${hits[i]##*/}, so it was left alone"
         else fail "couldn't remove ${hits[i]}"; fi
     done
     wait_back
@@ -1344,14 +1479,23 @@ do_history() {
 
 do_remove() {
     local link
-    title 'Remove VOID'; note 'deletes VOID, the void command, the desktop launcher, history and backups'; echo
+    local saved="$HOME/Documents/VOID backups" backups=("$BACKUP_DIR"/*)
+    title 'Remove VOID'; note 'deletes VOID, the void command, the desktop launcher and its history'
+    (( ${#backups[@]} )) && note "your ${#backups[@]} backup(s) are kept: they move to ~/Documents/VOID backups"
+    echo
     confirm 'remove VOID from this Mac?' || return
+    if (( ${#backups[@]} )); then
+        mkdir -p "$saved" && cp -R "${backups[@]}" "$saved/" 2>/dev/null || {
+            fail "couldn't copy your backups to $saved - VOID was left installed"; wait_back; return; }
+    fi
     for link in /opt/homebrew/bin/void /usr/local/bin/void "$HOME/.local/bin/void"; do
         [[ -L $link && $(readlink "$link") == "$VOID_HOME"/* ]] && rm -f "$link"
     done
     rm -f "$HOME/Desktop/VOID.command"
     [[ ${VOID_HOME##*/} == .void ]] && rm -rf "$VOID_HOME"
-    echo; ok 'VOID removed - see you in the void.'; sleep 2
+    echo; ok 'VOID removed - see you in the void.'
+    (( ${#backups[@]} )) && note "backups: ~/Documents/VOID backups"
+    sleep 2
 }
 
 if [[ $CMD == __render ]]; then
@@ -1360,7 +1504,7 @@ if [[ $CMD == __render ]]; then
     DRV_NAME=('Macintosh HD'); DRV_SIZE=(976490576); DRV_FREE=(401234567); JUNK_KB=9437184
     echo '=== mac-main ==='; SEL=1; main_lines; printf '%s\n' "${MAIN[@]}"
     ST_CPU=18; ST_MEM_USED=22020096; ST_MEM_TOTAL=37748736; ST_MEM_PCT=58; ST_DISK_FREE_PCT=41; ST_DOWN=2400000; ST_UP=180000
-    ST_LOAD='2.41 2.10 1.98'; ST_UP_S=273600; ST_BATT=84; ST_BATT_STATE='charging'
+    ST_LOAD='2.41 2.10 1.98'; ST_UP_S=273600; ST_BATT=84; ST_BATT_STATE='charging'; ST_GPU=21; ST_GPU_MEM=2254857830
     ST_TOP=($'7.9\t2411724\t31\tGoogle Chrome Helper' $'4.2\t812300\t1\tWindowServer' $'2.6\t1623400\t9\tCode Helper'
             $'1.1\t905220\t6\tDiscord Helper' $'0.6\t402112\t1\tSpotify' $'0.3\t198004\t1\tFinder')
     health; status_lines 8 12 10 18 25 22 30 41 38 29 24 33 47 52 44 36 28 31 26 23 19 24 35 61 77 58 42 33 27 18
@@ -1377,7 +1521,8 @@ if [[ $CMD == __selftest ]]; then
     for i in "${!J_NAME[@]}"; do measure_spot "$i"; fmt_kb "${J_KB[i]}"; echo "junk:   ${J_NAME[i]} = $SIZE"; done
     junk_total
     status_stats; sleep 1; status_stats; health
-    echo "status: cpu $ST_CPU% · mem $ST_MEM_PCT% · disk free $ST_DISK_FREE_PCT% · up ${ST_UP_S}s · load $ST_LOAD · battery '${ST_BATT}' · health $HEALTH"
+    echo "status: cpu $ST_CPU% · mem $ST_MEM_PCT% · disk free $ST_DISK_FREE_PCT% · up ${ST_UP_S}s · load $ST_LOAD · battery '${ST_BATT}' · gpu '${ST_GPU}' · net $ST_DOWN/$ST_UP B/s · health $HEALTH"
+    [[ $ST_CPU =~ ^[0-9]+$ ]] && (( ST_CPU <= 100 && ${#ST_TOP[@]} > 0 )) || { echo "FAIL: cpu sampling (cpu '$ST_CPU', ${#ST_TOP[@]} top apps)"; exit 1; }
     for line in "${ST_TOP[@]}"; do echo "top:    ${line//$'\t'/ | }"; done
     launch_dirs; n=0; for d in "${LAUNCH_DIRS[@]}"; do for f in "$d"/*.plist; do plist_program "$f"; n=$(( n + 1 )); done; done
     echo "launch: read $n launch items"
@@ -1393,18 +1538,28 @@ if [[ $CMD == __selftest ]]; then
     fb=io.github.voidselftest.fakeapp; fn='Fake Void Test'; L="$HOME/Library"
     mkdir -p "$VOID_HOME/$fn.app/Contents" "$L/Application Support/$fn" "$L/Caches/$fb" "$L/Saved Application State/$fb.savedState" \
              "$L/Application Support/FakeVendorVoid/$fn" "$L/Group Containers/ABCDE12345.$fb" "$L/Preferences" "$L/Logs/DiagnosticReports" \
-             "$L/Caches/${fb}canary" "$L/Application Support/$fn Canary"
+             "$L/Caches/${fb}canary" "$L/Application Support/$fn Canary" "$L/Caches/$fb.beta" "$VOID_HOME/$fn Beta.app/Contents"
     touch "$L/Preferences/$fb.plist" "$L/Logs/DiagnosticReports/${fn}_2026-01-01-000000_mac.ips"
-    APP_PATH=("$VOID_HOME/$fn.app"); APP_NAME=("$fn"); APP_BID=("$fb"); APP_EXEC=(FakeVoidTest); APP_CFNAME=("$fn")
+    APP_PATH=("$VOID_HOME/$fn.app" "$VOID_HOME/$fn Beta.app"); APP_NAME=("$fn" "$fn Beta"); APP_BID=("$fb" "$fb.beta")
+    APP_EXEC=(FakeVoidTest FakeVoidTest); APP_CFNAME=("$fn" "$fn Beta")
     LO_PATH=(); LO_KB=(); LO_WHY=(); LO_KIND=(); find_leftovers 0
     for i in "${!LO_PATH[@]}"; do echo "leftover: [${LO_WHY[i]}] ${LO_PATH[i]/#$HOME/~}"; done
-    bad=0; for x in "${LO_PATH[@]}"; do [[ $x == *canary* || $x == *Canary* ]] && bad=1; done
-    rm -rf "$VOID_HOME/$fn.app" "$L/Application Support/$fn" "$L/Caches/$fb" "$L/Saved Application State/$fb.savedState" \
+    bad=0; for x in "${LO_PATH[@]}"; do [[ $x == *canary* || $x == *Canary* || $x == *.beta* ]] && bad=1; done
+    rm -rf "$VOID_HOME/$fn Beta.app" "$L/Caches/$fb.beta" "$VOID_HOME/$fn.app" "$L/Application Support/$fn" "$L/Caches/$fb" "$L/Saved Application State/$fb.savedState" \
            "$L/Application Support/FakeVendorVoid" "$L/Group Containers/ABCDE12345.$fb" "$L/Caches/${fb}canary" \
            "$L/Application Support/$fn Canary" "$L/Preferences/$fb.plist" "$L/Logs/DiagnosticReports/${fn}_2026-01-01-000000_mac.ips"
     (( bad )) && { echo "FAIL: matched a look-alike app's data"; exit 1; }
     (( ${#LO_PATH[@]} == 7 )) || { echo "FAIL: expected 7 leftovers, found ${#LO_PATH[@]}"; exit 1; }
-    echo "deep scan: found all 7 leftovers, ignored both look-alikes"
+    echo "deep scan: found all 7 leftovers, ignored both look-alikes and the installed beta"
+    d=$(mktemp -d); mkdir -p "$d/home/.Trash" "$d/home/keep" "$d/elsewhere"; HOME_SAVE=$HOME; HOME=$d/home
+    osascript() { return 1; }
+    to_trash "$d/home/keep" && [[ -d $d/home/.Trash/keep ]] || { HOME=$HOME_SAVE; echo "FAIL: Trash fallback didn't move the folder"; exit 1; }
+    to_trash "$d/elsewhere" && { HOME=$HOME_SAVE; echo "FAIL: to_trash claimed success outside home"; exit 1; }
+    unset -f osascript; HOME=$HOME_SAVE
+    [[ -d $d/elsewhere ]] || { echo "FAIL: to_trash deleted a folder it couldn't trash"; exit 1; }
+    disposable "$HOME/Library/Application Support/x" && { echo "FAIL: app data marked disposable"; exit 1; }
+    disposable "$HOME/Library/Caches/x" || { echo "FAIL: caches not disposable"; exit 1; }
+    rm -rf "$d"; echo "trash: nothing is deleted outright unless it's a cache or temp file"
     main_lines; status_lines 10 20 30
     echo "render: ${#MAIN[@]} main lines, ${#STATUS[@]} status lines"
     for line in "${MAIN[@]}" "${STATUS[@]}"; do vislen "$line"; (( VL > COLS )) && { echo "FAIL: line wider than the screen ($VL)"; exit 1; }; done

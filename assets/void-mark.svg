@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="VOID">
+  <title>VOID</title>
+  <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="96" y1="416" x2="416" y2="96"><stop offset="0" stop-color="#A855F7"/><stop offset="1" stop-color="#22D3EE"/></linearGradient></defs>
+  <circle cx="256" cy="256" r="200" fill="url(#g)"/>
+  <circle cx="278.6" cy="233.4" r="168" fill="#07060D"/>
+  <circle cx="319.6" cy="192.4" r="110" fill="url(#g)"/>
+  <circle cx="332.1" cy="179.9" r="92.4" fill="#07060D"/>
+  <circle cx="354.6" cy="157.4" r="60.5" fill="url(#g)"/>
+  <circle cx="361.5" cy="150.5" r="50.8" fill="#07060D"/>
+</svg>

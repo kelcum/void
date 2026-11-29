@@ -1,10 +1,14 @@
 <div align="center">
 
-<img src="docs/intro.gif" alt="VOID booting up" width="640">
+<img src="assets/void-mark.svg" alt="VOID logo" width="112">
 
 # VOID
 
 ### send your junk to the void.
+
+<img src="docs/intro.gif" alt="VOID booting up" width="640">
+
+<br>
 
 An all-in-one cleanup and system toolkit that lives in your terminal and actually looks good doing it.<br>
 Clean junk, rip out apps *and* their leftovers, watch your system live, and launch the best open-source tools, all from one command.
@@ -122,7 +126,7 @@ Windows warns about new downloads it hasn't seen much of. Click **More info → 
 | **3** | **Fix stuck apps** / **launch items** | removes apps stuck in *Settings → Apps* whose files are already gone (e.g. games from a Steam account you lost) | removes launch agents that point at apps you already deleted |
 | **4** | **Old installers** | `.exe` `.msi` `.iso` in Downloads + Desktop | `.dmg` `.pkg` `.iso` `.xip` in Downloads + Desktop |
 | **5** | **Dev junk** | `node_modules`, venvs, `__pycache__`, build caches in your projects | same |
-| **6** | **Live status** | CPU (per core + history), GPU temp/VRAM/power, RAM, disk, network, top apps, health score | CPU, memory, disk, battery, network, top apps, health score |
+| **6** | **Live status** | CPU (per core + history, same numbers as Task Manager), GPU load + VRAM on any card (temp + power on NVIDIA), RAM, disk activity, network, top apps, health score | CPU, GPU, memory, disk, battery, network, top apps, health score |
 | **7** | **Disk space** | drives, biggest apps, Steam game sizes, <kbd>D</kbd> to explore with `dua` | drives, biggest apps, home folder, <kbd>D</kbd> to explore with `dua` |
 | **8** | **Optimize** | flush DNS, TRIM SSDs, refresh icons, DISM cleanup, `sfc /scannow` | flush DNS, free memory, refresh Quick Look, Homebrew cleanup, rebuild Spotlight |
 | **9** | **Update everything** | every app at once via `winget` | every app at once via Homebrew (+ `mas`) |
@@ -175,10 +179,11 @@ void remove       uninstall VOID
 VOID would rather skip something than break your PC.
 
 - **You see everything first.** Every clean-up shows exactly what it found and how big it is, and nothing happens until you press Enter.
-- **Risky stuff starts unticked**: the Recycle Bin, shader caches, `dist`/`build` folders (Discord client mods like Vencord load from `dist`!), venvs, and any project you touched this week.
-- **Undo-able where it counts**: uninstall leftovers and old installers go to the **Recycle Bin / Trash**, and removed registry entries and launch items are **backed up** to `~/.void/backups` first.
+- **Risky stuff starts unticked**: the Recycle Bin, shader caches, `dist`/`build` folders (Discord client mods like Vencord load from `dist`!), venvs, any project you touched this week, ISO files and portable apps sitting next to your installers.
+- **Undo-able where it counts**: uninstall leftovers and old installers go to the **Recycle Bin / Trash**, and removed registry entries and launch items are **backed up** to `~/.void/backups` first. If a backup can't be written, VOID leaves that entry alone. On a Mac, anything Finder can't trash stays where it is, unless it's a cache or temp file.
+- **Leftovers mean leftovers**: VOID never offers your user folders, a whole drive, Program Files, Windows or a Steam library as something an app "left behind". On a Mac it also won't touch the data of a sibling app, so uninstalling Chrome leaves Chrome Canary alone, and if another copy of the app is still installed its settings stay.
 - **Hands off the essentials**: drivers, Visual C++ / .NET runtimes, WebView2 and macOS's own apps are never offered for removal.
-- **Files in use are skipped**, never forced.
+- **Nothing in use gets touched**: temp files from the last 24 hours, caches of browsers, Discord, Xcode and other apps that are open, iCloud's sync data, mounted disk images, and Windows Update's downloads while an update waits for a restart. Locked files are skipped, never forced.
 - **Everything is logged**: press <kbd>H</kbd> to see what VOID has done.
 - **Toolbox installs only when you say so**, through `winget` or Homebrew. WinUtil runs from Chris Titus' official site, and the Windows speed test is the official GitHub build, checked against its SHA-256, both after you confirm.
 
@@ -190,7 +195,7 @@ VOID would rather skip something than break your PC.
 void remove
 ```
 
-Removes VOID, its shortcuts, the `void` command, and its history/backups.
+Removes VOID, its shortcuts, the `void` command and its history. Your registry and launch-item backups are kept: they move to `Documents/VOID backups`.
 
 ---
 

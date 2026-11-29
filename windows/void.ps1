@@ -1,6 +1,6 @@
 ﻿param([string]$Command = '', [switch]$SelfTest, [switch]$Preview, [switch]$Screens)
 
-$VoidVersion  = '1.4'
+$VoidVersion  = '1.5'
 $VoidHome     = $PSScriptRoot
 $BackupDir    = Join-Path $VoidHome 'backups'
 $HistoryFile  = Join-Path $VoidHome 'history.log'
@@ -343,16 +343,26 @@ $UninstallKeys = @(
 )
 $Protected = 'Visual C\+\+|Desktop Runtime|\.NET|Graphics Driver|HD Audio Driver|PhysX|Realtek|Intel\(R\)|Chipset|WebView2|^Microsoft Edge$|GameInput|Update Health'
 
-$Browsers = "$env:LOCALAPPDATA\Google\Chrome\User Data", "$env:LOCALAPPDATA\Microsoft\Edge\User Data", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data"
+$Browsers = @(
+    @{ Name = 'Chrome'; Proc = 'chrome'; Under = "$env:LOCALAPPDATA\Google\Chrome\User Data" }
+    @{ Name = 'Edge';   Proc = 'msedge'; Under = "$env:LOCALAPPDATA\Microsoft\Edge\User Data" }
+    @{ Name = 'Brave';  Proc = 'brave';  Under = "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data" }
+)
+$Discords = @(
+    @{ Name = 'Discord';        Proc = 'Discord';       Under = "$env:APPDATA\discord" }
+    @{ Name = 'Discord Canary'; Proc = 'DiscordCanary'; Under = "$env:APPDATA\discordcanary" }
+    @{ Name = 'Discord PTB';    Proc = 'DiscordPTB';    Under = "$env:APPDATA\discordptb" }
+)
 $JunkSpots = @(
-    @{ Name = 'Your temp files';             Paths = @($env:TEMP); Skip = @('claude') }
-    @{ Name = 'Windows temp files';          Paths = @("$env:SystemRoot\Temp") }
+    @{ Name = 'Your temp files';             Paths = @($env:TEMP); Skip = @('claude'); MinAge = 24 }
+    @{ Name = 'Windows temp files';          Paths = @("$env:SystemRoot\Temp"); MinAge = 24 }
     @{ Name = 'Crash dumps';                 Paths = @("$env:LOCALAPPDATA\CrashDumps") }
     @{ Name = 'Error reports';               Paths = @("$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue") }
-    @{ Name = 'Windows Update leftovers';    Paths = @("$env:SystemRoot\SoftwareDistribution\Download"); Svc = @('wuauserv', 'bits') }
+    @{ Name = 'Windows Update leftovers';    Paths = @("$env:SystemRoot\SoftwareDistribution\Download"); Svc = @('wuauserv', 'bits')
+       Guard = { if (Test-RebootPending) { 'restart first - an update is waiting' } } }
     @{ Name = 'Delivery Optimization cache'; Paths = @("$env:SystemRoot\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache"); Svc = @('dosvc') }
-    @{ Name = 'Browser caches';              Hint = 'close browsers first'; Paths = @($Browsers | ForEach-Object { "$_\*\Cache", "$_\*\Code Cache", "$_\*\GPUCache" }) }
-    @{ Name = 'Discord cache';               Paths = @('discord', 'discordcanary' | ForEach-Object { "$env:APPDATA\$_\Cache", "$env:APPDATA\$_\Code Cache", "$env:APPDATA\$_\GPUCache" }) }
+    @{ Name = 'Browser caches';              Apps = $Browsers; Paths = @($Browsers | ForEach-Object { "$($_.Under)\*\Cache", "$($_.Under)\*\Code Cache", "$($_.Under)\*\GPUCache" }) }
+    @{ Name = 'Discord cache';               Apps = $Discords; Paths = @($Discords | ForEach-Object { "$($_.Under)\Cache", "$($_.Under)\Code Cache", "$($_.Under)\GPUCache" }) }
     @{ Name = 'npm / pip / yarn caches';     Hint = 'redownloaded if needed'; Paths = @("$env:LOCALAPPDATA\npm-cache", "$env:LOCALAPPDATA\pip\cache", "$env:LOCALAPPDATA\Yarn\Cache") }
     @{ Name = 'Shader caches';               Hint = 'games may stutter once'; Off = $true; Paths = @("$env:LOCALAPPDATA\D3DSCache", "$env:LOCALAPPDATA\NVIDIA\DXCache", "$env:LOCALAPPDATA\NVIDIA\GLCache") }
     @{ Name = 'Recycle Bin';                 Hint = 'empties it for good';    Off = $true; Recycle = $true; Paths = @() }
@@ -417,6 +427,31 @@ function Expand-JunkPaths([string[]]$Paths) {
     }
 }
 
+function Test-RebootPending {
+    (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
+    (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+}
+
+function Get-JunkEntries([string]$Path, $Spot) {
+    $cut = if ($Spot.MinAge) { (Get-Date).AddHours(-$Spot.MinAge) } else { $null }
+    Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue | Where-Object {
+        $Spot.Skip -notcontains $_.Name -and (-not $cut -or ($_.LastWriteTime -lt $cut -and $_.CreationTime -lt $cut))
+    }
+}
+
+function Get-EntryBytes($Item) {
+    if (-not $Item.PSIsContainer) { return [double]$Item.Length }
+    $s = (Get-ChildItem -LiteralPath $Item.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+    if ($s) { [double]$s } else { [double]0 }
+}
+
+function Get-OpenApps($Apps) { @($Apps | Where-Object { $_ -and (Get-Process -Name $_.Proc -ErrorAction SilentlyContinue) }) }
+
+function Test-UnderApp([string]$Path, $Apps) {
+    foreach ($a in $Apps) { if ($Path.StartsWith("$($a.Under)\", [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    $false
+}
+
 function Get-RecycleBinBytes {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $sum = [double]0
@@ -425,14 +460,20 @@ function Get-RecycleBinBytes {
 }
 
 function Measure-JunkSpot($Spot) {
-    $paths = @(Expand-JunkPaths $Spot.Paths)
+    $open = Get-OpenApps $Spot.Apps
+    $paths = @(Expand-JunkPaths $Spot.Paths | Where-Object { -not (Test-UnderApp $_ $open) })
+    $blocked = if ($Spot.Guard) { & $Spot.Guard } else { '' }
     $bytes = [double]0
     if ($Spot.Recycle) { $bytes = Get-RecycleBinBytes }
-    else { foreach ($path in $paths) { $bytes += Get-FolderBytes $path $Spot.Skip } }
+    else { foreach ($path in $paths) { foreach ($entry in (Get-JunkEntries $path $Spot)) { $bytes += Get-EntryBytes $entry } } }
+    $hint = if ($blocked) { "$($Col.Warn)$blocked" }
+            elseif ($open) { "$($Col.Warn)$(($open | ForEach-Object Name) -join ', ') open - skipped" }
+            elseif ($Spot.MinAge) { 'older than a day' }
+            else { $Spot.Hint }
     [pscustomobject]@{
-        Name = $Spot.Name; Paths = $paths; Skip = $Spot.Skip; Svc = $Spot.Svc; Recycle = [bool]$Spot.Recycle
-        Bytes = $bytes; On = -not $Spot.Off
-        Text = "$($Col.Text)$($Spot.Name.PadRight(28))$R$($Col.Dim)$((Format-Size $bytes).PadLeft(9))  $($Spot.Hint)$R"
+        Name = $Spot.Name; Spot = $Spot; Paths = $paths; Svc = $Spot.Svc; Recycle = [bool]$Spot.Recycle
+        Bytes = $bytes; On = -not $Spot.Off -and -not $blocked
+        Text = "$($Col.Text)$($Spot.Name.PadRight(28))$R$($Col.Dim)$((Format-Size $bytes).PadLeft(9))  $hint$R"
     }
 }
 function Measure-Junk { @($JunkSpots | ForEach-Object { Measure-JunkSpot $_ }) }
@@ -691,18 +732,25 @@ function Invoke-Clean {
     $before = (Get-DriveInfo | Measure-Object Free -Sum).Sum
     foreach ($it in $sel) {
         Out-Text "$script:P  $($Col.Acc)▸$R $($Col.Text)cleaning $($it.Name)...$R"
+        $open = Get-OpenApps $it.Spot.Apps
+        $blocked = if ($it.Spot.Guard) { & $it.Spot.Guard } else { '' }
+        if ($blocked) { Out-Text "`r$E[K"; Warn "$($it.Name) skipped: $blocked"; continue }
         if ($it.Recycle) {
             Clear-RecycleBin -Force -ErrorAction SilentlyContinue
         } else {
-            foreach ($s in $it.Svc) { Stop-Service $s -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
-            foreach ($path in $it.Paths) {
-                Get-ChildItem -LiteralPath $path -Force -ErrorAction SilentlyContinue |
-                    Where-Object { $it.Skip -notcontains $_.Name } |
-                    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            $running = @($it.Svc | Where-Object { (Get-Service $_ -ErrorAction SilentlyContinue).Status -eq 'Running' })
+            foreach ($s in $running) { Stop-Service $s -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
+            $stuck = @($running | Where-Object { (Get-Service $_ -ErrorAction SilentlyContinue).Status -ne 'Stopped' })
+            if (-not $stuck) {
+                foreach ($path in @($it.Paths | Where-Object { -not (Test-UnderApp $_ $open) })) {
+                    Get-JunkEntries $path $it.Spot | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                }
             }
-            foreach ($s in $it.Svc) { Start-Service $s -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
+            foreach ($s in $running) { Start-Service $s -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
+            if ($stuck) { Out-Text "`r$E[K"; Warn "$($it.Name) skipped: $($stuck -join ', ') wouldn't pause"; continue }
         }
-        Out-Text "`r$E[K"; Ok "$($it.Name) cleaned"
+        Out-Text "`r$E[K"
+        if ($open) { Ok "$($it.Name) cleaned (left $(($open | ForEach-Object Name) -join ', ') alone, still open)" } else { Ok "$($it.Name) cleaned" }
     }
     $freed = [Math]::Max((Get-DriveInfo | Measure-Object Free -Sum).Sum - $before, 0)
     Out-Line
@@ -769,24 +817,73 @@ function Get-CleanName([string]$s) {
     ($s -replace '\(.*?\)', '' -replace '\s+version\s+.*$', '' -replace '\s+v?\d+(\.\d+)+.*$', '' -replace '\s+(x64|x86|64-bit|32-bit)$', '').Trim()
 }
 
-function Find-Leftovers($App) {
-    $name = Get-CleanName $App.Name
-    if ($name.Length -lt 4 -or $name -match $NeverLeftover) { return }
-    $pub = ($App.Publisher -replace ',?\s+(Inc\.?|LLC|Ltd\.?|Limited|Corporation|Corp\.?|GmbH|B\.V\.|S\.A\.|Pte\.?).*$', '').Trim()
+function Get-SteamLibraries {
+    $root = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+    if (-not $root) { return }
+    $root = $root -replace '/', '\'
+    $root
+    $vdf = Join-Path $root 'steamapps\libraryfolders.vdf'
+    if (Test-Path -LiteralPath $vdf) {
+        [regex]::Matches((Get-Content -LiteralPath $vdf -Raw), '"path"\s+"([^"]+)"') | ForEach-Object { $_.Groups[1].Value -replace '\\\\', '\' }
+    }
+}
+
+function Get-KeepFolders {
+    $known = 'UserProfile', 'Desktop', 'MyDocuments', 'MyPictures', 'MyMusic', 'MyVideos', 'Favorites', 'ApplicationData',
+             'LocalApplicationData', 'CommonApplicationData', 'ProgramFiles', 'ProgramFilesX86', 'CommonProgramFiles',
+             'CommonProgramFilesX86', 'Windows', 'StartMenu', 'Programs', 'CommonStartMenu', 'CommonDocuments', 'CommonDesktopDirectory'
+    $list = @(foreach ($k in $known) { try { [Environment]::GetFolderPath($k) } catch {} })
+    $list += (Get-DownloadsFolder), $env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial, $env:PUBLIC, $VoidHome,
+             "$env:LOCALAPPDATA\Programs", "$env:LOCALAPPDATA\Packages", "$env:LOCALAPPDATA\Temp", (Split-Path $env:USERPROFILE)
+    $list += @(Get-DriveInfo | ForEach-Object { "$($_.Letter)\" })
+    foreach ($lib in @(Get-SteamLibraries)) { $lib; Join-Path $lib 'steamapps'; Join-Path $lib 'steamapps\common' }
+    $list
+}
+
+function Test-KeepFolder([string]$Path, [string[]]$Keep) {
+    $p = $Path.TrimEnd('\')
+    foreach ($k in $Keep) {
+        if (-not $k) { continue }
+        $k = $k.TrimEnd('\')
+        if ($p -ieq $k -or $k.StartsWith("$p\", [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    $p.StartsWith("$env:SystemRoot\", [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-NameKey([string]$s) { ($s -replace '[^A-Za-z0-9]', '').ToLower() }
+
+function Test-NamedAfter([string]$Folder, [string[]]$Names) {
+    $leaf = Get-NameKey (Split-Path $Folder.TrimEnd('\') -Leaf)
+    if ($leaf.Length -lt 3) { return $false }
+    foreach ($n in $Names) {
+        $k = Get-NameKey $n
+        if ($k.Length -lt 3) { continue }
+        if ($leaf -eq $k -or ($k.Length -ge 4 -and $leaf.Contains($k))) { return $true }
+        if ($leaf.Length -ge 5 -and $k.Contains($leaf) -and $leaf.Length * 10 -ge $k.Length * 6) { return $true }
+    }
+    $false
+}
+
+function Find-Leftovers($Removed) {
+    $keep = @(Get-KeepFolders) + @($AllEntries | Where-Object Location | ForEach-Object Location)
+    $stillThere = @($AllEntries | ForEach-Object { Get-CleanName $_.Name })
     $roots = @($env:APPDATA, $env:LOCALAPPDATA, "$env:LOCALAPPDATA\Programs", $env:ProgramData, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }
-    $names = @($name, ($name -replace '\s', '')) | Select-Object -Unique
-    $cands = foreach ($root in $roots) {
-        foreach ($n in $names) {
-            Join-Path $root $n
-            if ($pub.Length -ge 3 -and $pub -notmatch $NeverLeftover) { Join-Path (Join-Path $root $pub) $n }
+    $cands = foreach ($App in @($Removed)) {
+        $name = Get-CleanName $App.Name
+        $pub = ($App.Publisher -replace ',?\s+(Inc\.?|LLC|Ltd\.?|Limited|Corporation|Corp\.?|GmbH|B\.V\.|S\.A\.|Pte\.?).*$', '').Trim()
+        if ($App.Location -and (Test-NamedAfter $App.Location @($name, $App.Name))) { $App.Location }
+        if ($name.Length -lt 4 -or $name -match $NeverLeftover -or $stillThere -contains $name) { continue }
+        foreach ($root in $roots) {
+            foreach ($n in (@($name, ($name -replace '\s', '')) | Select-Object -Unique)) {
+                Join-Path $root $n
+                if ($pub.Length -ge 3 -and $pub -notmatch $NeverLeftover) { Join-Path (Join-Path $root $pub) $n }
+            }
         }
     }
-    if ($App.Location) { $cands = @($cands) + $App.Location }
-    $cands | Where-Object {
+    @($cands) | Where-Object {
         $_ -and (Test-Path -LiteralPath $_ -PathType Container) -and
         ($_.TrimEnd('\') -split '\\').Count -ge 3 -and
-        ($roots -notcontains $_.TrimEnd('\')) -and
-        $_ -notlike "$env:SystemRoot*"
+        -not (Test-KeepFolder $_ $keep)
     } | Sort-Object -Unique | ForEach-Object {
         $bytes = Get-FolderBytes $_
         [pscustomobject]@{ Path = $_; Bytes = $bytes; On = $true; Text = "$($Col.Text)$(Limit $_ 50)$R$($Col.Dim)$((Format-Size $bytes).PadLeft(9))$R" }
@@ -832,11 +929,9 @@ function Invoke-UninstallMenu {
         Out-Line
         if (-not (Confirm-Action "uninstall these $($chosen.Count)? this can't be undone")) { continue }
         Out-Line
-        $leftovers = @()
-        foreach ($c in $chosen) {
-            if (Invoke-AppUninstall $c) { $leftovers += @(Find-Leftovers $c) }
-        }
+        $removed = @($chosen | Where-Object { Invoke-AppUninstall $_ })
         Update-AppIndex
+        $leftovers = if ($removed) { @(Find-Leftovers $removed) } else { @() }
         if ($leftovers) {
             Out-Line; Info "found $($leftovers.Count) leftover folder(s)..."
             Start-Sleep -Milliseconds 900
@@ -849,11 +944,12 @@ function Invoke-UninstallMenu {
 function Find-StuckApps {
     foreach ($a in $AllEntries) {
         $why = @()
+        $cmd = if ($a.Quiet) { $a.Quiet } else { $a.Uninstall }
+        if ($cmd -match 'msiexec') { continue }
         if ($a.Location -match '^[A-Za-z]:\\' -and (Test-Path -LiteralPath $a.Location.Substring(0, 3))) {
             if (-not (Test-Exists $a.Location)) { $why += 'folder gone' }
         }
-        $cmd = if ($a.Quiet) { $a.Quiet } else { $a.Uninstall }
-        if ($cmd -and $cmd -notmatch 'msiexec') {
+        if ($cmd) {
             $exe = (Split-Command $cmd)[0]
             if ($exe -match '^[A-Za-z]:\\' -and (Test-Path -LiteralPath $exe.Substring(0, 3)) -and -not (Test-Exists $exe)) {
                 $why += 'uninstaller gone'
@@ -868,6 +964,7 @@ function Backup-RegKey([string]$PsPath, [string]$Name) {
     $reg  = $PsPath -replace '^(Microsoft\.PowerShell\.Core\\)?Registry::', ''
     $file = Join-Path $BackupDir ('{0}_{1:yyyyMMdd-HHmmss}.reg' -f ($Name -replace '[^\w\-]+', '_'), (Get-Date))
     & reg.exe export $reg $file /y 2>$null | Out-Null
+    ($LASTEXITCODE -eq 0) -and (Test-Path -LiteralPath $file) -and ((Get-Item -LiteralPath $file).Length -gt 0)
 }
 
 function Invoke-FixStuck {
@@ -883,7 +980,7 @@ function Invoke-FixStuck {
     Show-Title 'Fix stuck apps'
     foreach ($s in $sel) {
         try {
-            Backup-RegKey $s.App.Key $s.App.Name
+            if (-not (Backup-RegKey $s.App.Key $s.App.Name)) { Fail "$($s.App.Name): couldn't back it up, so it was left alone"; continue }
             Remove-Item -LiteralPath $s.App.Key -Recurse -Force -ErrorAction Stop
             Ok "cleared $($s.App.Name)"
             Write-VoidLog "cleared stuck entry $($s.App.Name)"
@@ -904,6 +1001,12 @@ function Get-DownloadsFolder {
     Join-Path $env:USERPROFILE 'Downloads'
 }
 
+function Test-SetupExe([IO.FileInfo]$File) {
+    if ($File.BaseName -match 'setup|install|bootstrap|redist') { return $true }
+    try { $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($File.FullName) } catch { return $false }
+    "$($v.FileDescription) $($v.OriginalFilename) $($v.InternalName) $($v.Comments)" -match 'setup|install|bootstrap|inno setup|nullsoft'
+}
+
 function Invoke-Installers {
     Show-Title 'Old installers'
     Info 'looking in Downloads and Desktop...'
@@ -915,12 +1018,13 @@ function Invoke-Installers {
     if (-not $files) { Show-Title 'Old installers'; Ok 'no installers lying around'; Wait-Back; return }
     $items = @($files | Sort-Object Length -Descending | ForEach-Object {
         $ext = $_.Extension.ToLower()
-        $setupish = $ext -in '.msi', '.msix', '.msixbundle', '.appx', '.appxbundle', '.iso' -or
-                    $_.BaseName -match 'setup|install|update|x64|x86|win(32|64)|amd64|bootstrap|redist|\d+\.\d+'
-        $on = ($ArchiveExt -notcontains $ext) -and $setupish -and ((Get-Date) - $_.LastWriteTime).TotalDays -ge 1
+        $mounted = $ext -eq '.iso' -and (Get-DiskImage -ImagePath $_.FullName -ErrorAction SilentlyContinue).Attached
+        $setup = $ext -in '.msi', '.msix', '.msixbundle', '.appx', '.appxbundle' -or ($ext -eq '.exe' -and (Test-SetupExe $_))
+        $on = $setup -and -not $mounted -and ((Get-Date) - $_.LastWriteTime).TotalDays -ge 1
+        $tag = if ($mounted) { "  $($Col.Warn)mounted$R" } else { '' }
         [pscustomobject]@{
             File = $_; Bytes = [double]$_.Length; On = $on
-            Text = "$($Col.Text)$(Limit $_.Name 34)$R$($Col.Dim)$((Format-Size $_.Length).PadLeft(9))  $(Format-Age $_.LastWriteTime)$R"
+            Text = "$($Col.Text)$(Limit $_.Name 34)$R$($Col.Dim)$((Format-Size $_.Length).PadLeft(9))  $(Format-Age $_.LastWriteTime)$R$tag"
         }
     })
     $picked = Select-Items 'Old installers' $items -Hint 'setup files you already ran - picked ones go to the Recycle Bin' `
@@ -1034,12 +1138,95 @@ function Get-TopApps([int]$Cores) {
     } | Sort-Object Cpu, Mem -Descending | Select-Object -First 6)
 }
 
+$VirtualNic = 'isatap|teredo|6to4|loopback|pseudo|kernel debug|wan miniport|vethernet|hyper-v|virtualbox|vmware|wireguard|wintun|tap-|openvpn|mullvad|tailscale|zerotier|npcap|bluetooth'
+
+function Get-ByName($List) { $h = @{}; foreach ($x in $List) { $h[$x.Name] = $x }; $h }
+function Get-Clamp([double]$v) { [Math]::Min([Math]::Max($v, 0), 100) }
+
+function Get-CoreLoad($a, $b) {
+    $ub = [double]$b.PercentProcessorUtility_Base - [double]$a.PercentProcessorUtility_Base
+    if ($ub -gt 0) { return Get-Clamp (([double]$b.PercentProcessorUtility - [double]$a.PercentProcessorUtility) / $ub) }
+    $t = [double]$b.Timestamp_Sys100NS - [double]$a.Timestamp_Sys100NS
+    if ($t -le 0) { return 0.0 }
+    Get-Clamp (100 * (1 - ([double]$b.PercentProcessorTime - [double]$a.PercentProcessorTime) / $t))
+}
+
+function Get-PerSecond($a, $b, [string]$Field) {
+    $secs = ([double]$b.Timestamp_PerfTime - [double]$a.Timestamp_PerfTime) / [Math]::Max([double]$b.Frequency_PerfTime, 1)
+    if ($secs -le 0) { return 0.0 }
+    [Math]::Max(([double]$b.$Field - [double]$a.$Field) / $secs, 0)
+}
+
+function Get-RawCounters([bool]$WithGpu) {
+    [pscustomobject]@{
+        Cpu  = @(Get-CimInstance Win32_PerfRawData_Counters_ProcessorInformation -ErrorAction SilentlyContinue)
+        Disk = @(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -ErrorAction SilentlyContinue)
+        Net  = @(Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $VirtualNic })
+        Gpu  = if ($WithGpu) { @(Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue) } else { @() }
+        Vram = if ($WithGpu) { @(Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue) } else { @() }
+    }
+}
+
+function Get-VramTotal {
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+    $sizes = @(Get-ChildItem -LiteralPath $key -ErrorAction SilentlyContinue | ForEach-Object {
+        $v = (Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'
+        if ($v) { [double]$v }
+    })
+    if ($sizes) { ($sizes | Measure-Object -Maximum).Maximum } else { 0 }
+}
+
+function Get-EngineGpu($Prev, $Cur) {
+    if (-not $Prev -or -not $Cur.Gpu) { return $null }
+    $before = Get-ByName $Prev.Gpu
+    $engines = @{}
+    foreach ($eng in $Cur.Gpu) {
+        $p = $before[$eng.Name]
+        if (-not $p) { continue }
+        $dt = [double]$eng.Timestamp_Sys100NS - [double]$p.Timestamp_Sys100NS
+        if ($dt -le 0) { continue }
+        $key = $eng.Name -replace '^pid_\d+_', ''
+        $engines[$key] = [double]$engines[$key] + 100 * ([double]$eng.UtilizationPercentage - [double]$p.UtilizationPercentage) / $dt
+    }
+    $used = ($Cur.Vram | Measure-Object DedicatedUsage -Maximum).Maximum
+    $total = $script:VramTotal
+    [pscustomobject]@{
+        Util     = if ($engines.Count) { Get-Clamp (($engines.Values | Measure-Object -Maximum).Maximum) } else { 0 }
+        Temp     = $null
+        MemUsed  = if ($used) { $used / 1MB } else { $null }
+        MemTotal = if ($total) { $total / 1MB } else { $null }
+        Power    = $null
+    }
+}
+
 function Get-LiveStats([int]$Cores, [bool]$HasNv) {
-    $os    = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
-    $cpus  = @(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -ErrorAction SilentlyContinue)
-    $disk  = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
-    $nets  = @(Get-CimInstance Win32_PerfFormattedData_Tcpip_NetworkInterface -ErrorAction SilentlyContinue)
+    $os       = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
     $sysDrive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'" -ErrorAction SilentlyContinue
+    $cur  = Get-RawCounters (-not $HasNv)
+    $prev = $script:PrevRaw
+    $script:PrevRaw = $cur
+    $cpu = 0.0; $perCore = [double[]]@(); $diskPct = 0.0; $read = 0.0; $write = 0.0; $down = 0.0; $up = 0.0
+    if ($prev) {
+        $p = Get-ByName $prev.Cpu
+        $t = $cur.Cpu | Where-Object Name -eq '_Total' | Select-Object -First 1
+        if ($t -and $p['_Total']) { $cpu = Get-CoreLoad $p['_Total'] $t }
+        $perCore = [double[]]@($cur.Cpu | Where-Object { $_.Name -match '^\d+,\d+$' -and $p[$_.Name] } |
+            Sort-Object { [int]($_.Name -split ',')[0] }, { [int]($_.Name -split ',')[1] } |
+            ForEach-Object { Get-CoreLoad $p[$_.Name] $_ } | Select-Object -First 48)
+        $p = Get-ByName $prev.Disk
+        foreach ($d in $cur.Disk) {
+            $a = $p[$d.Name]
+            if (-not $a) { continue }
+            if ($d.Name -eq '_Total') { $read = Get-PerSecond $a $d 'DiskReadBytesPersec'; $write = Get-PerSecond $a $d 'DiskWriteBytesPersec'; continue }
+            $span = [double]$d.Timestamp_Sys100NS - [double]$a.Timestamp_Sys100NS
+            if ($span -gt 0) { $diskPct = [Math]::Max($diskPct, (Get-Clamp (100 - 100 * ([double]$d.PercentIdleTime - [double]$a.PercentIdleTime) / $span))) }
+        }
+        $p = Get-ByName $prev.Net
+        foreach ($n in $cur.Net) {
+            $a = $p[$n.Name]
+            if ($a) { $down += Get-PerSecond $a $n 'BytesReceivedPersec'; $up += Get-PerSecond $a $n 'BytesSentPersec' }
+        }
+    }
     $gpu = $null
     if ($HasNv) {
         $line = & nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw --format=csv,noheader,nounits 2>$null | Select-Object -First 1
@@ -1047,19 +1234,19 @@ function Get-LiveStats([int]$Cores, [bool]$HasNv) {
             $f = $line -split ','
             $gpu = [pscustomobject]@{ Util = Get-Num $f[0]; Temp = Get-Num $f[1]; MemUsed = Get-Num $f[2]; MemTotal = Get-Num $f[3]; Power = Get-Num $f[4] }
         }
-    }
+    } else { $gpu = Get-EngineGpu $prev $cur }
     [pscustomobject]@{
-        Cpu        = [double]($cpus | Where-Object Name -eq '_Total').PercentProcessorTime
-        CoreLoad   = [double[]]@($cpus | Where-Object Name -ne '_Total' | Sort-Object { [int](($_.Name -split ',')[-1]) } | ForEach-Object { [double]$_.PercentProcessorTime } | Select-Object -First 48)
+        Cpu        = $cpu
+        CoreLoad   = $perCore
         MemPct     = if ($os) { 100 * (1 - $os.FreePhysicalMemory / $os.TotalVisibleMemorySize) } else { 0 }
         MemUsed    = if ($os) { ($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) * 1KB } else { 0 }
         MemTotal   = if ($os) { $os.TotalVisibleMemorySize * 1KB } else { 0 }
         Uptime     = if ($os) { (Get-Date) - $os.LastBootUpTime } else { [TimeSpan]::Zero }
-        DiskPct    = if ($disk) { [Math]::Min([double]$disk.PercentDiskTime, 100) } else { 0 }
-        DiskRead   = if ($disk) { [double]$disk.DiskReadBytesPersec } else { 0 }
-        DiskWrite  = if ($disk) { [double]$disk.DiskWriteBytesPersec } else { 0 }
-        NetDown    = [double](($nets | Measure-Object BytesReceivedPersec -Sum).Sum)
-        NetUp      = [double](($nets | Measure-Object BytesSentPersec -Sum).Sum)
+        DiskPct    = $diskPct
+        DiskRead   = $read
+        DiskWrite  = $write
+        NetDown    = $down
+        NetUp      = $up
         SysFreePct = if ($sysDrive -and $sysDrive.Size) { 100 * $sysDrive.FreeSpace / $sysDrive.Size } else { 100 }
         Gpu        = $gpu
         Top        = Get-TopApps $Cores
@@ -1079,28 +1266,35 @@ function Get-Health($s) {
 }
 
 function Format-StatRow([string]$Label, [double]$Pct, [string]$Detail) {
-    "$Bold$($Col.Text)$($Label.PadRight(5))$R" + ('{0,4:N0}%' -f $Pct) + "  $(Get-Meter $Pct 22)  $($Col.Dim)$Detail$R"
+    "$Bold$($Col.Text)$($Label.PadRight(5))$R" + ('{0,4:N0}%' -f $Pct) + "  $(Get-Meter $Pct 22)  $($Col.Dim)$(Limit $Detail 32)$R"
+}
+
+function Format-GraphRow([string]$Label, [double[]]$Values) {
+    "$($Col.Dim)$($Label.PadLeft(10))$R  $(Get-Spark @($Values | Select-Object -Last 54))"
 }
 
 function Get-StatusLines($s, $h, [double[]]$CpuHistory, [int]$Cores) {
     $hc = if ($h.Score -ge 80) { $Col.Good } elseif ($h.Score -ge 60) { $Col.Warn } else { $Col.Bad }
     $hw = if ($h.Score -ge 80) { 'good' } elseif ($h.Score -ge 60) { 'okay' } else { 'needs attention' }
     $live = New-Object System.Collections.Generic.List[string]
-    $live.Add("$Bold$($Col.Text)HEALTH$R $Bold$hc$($h.Score)$R$($Col.Dim)/100$R  $hc$($hw.PadRight(16))$R$(Get-Meter $h.Score 16 -HighIsGood)   $($Col.Dim)up $(Format-Uptime $s.Uptime)$R")
-    foreach ($n in $h.Notes) { $live.Add("$($Col.Dim)       · $n$R") }
+    $live.Add("$Bold$($Col.Text)HEALTH$R$Bold$hc$('{0,4}' -f $h.Score)$R  $(Get-Meter $h.Score 22 -HighIsGood)  $hc$hw$R$($Col.Dim) · up $(Format-Uptime $s.Uptime)$R")
+    foreach ($n in $h.Notes) { $live.Add("            $($Col.Dim)· $n$R") }
     $live.Add('')
     $live.Add((Format-StatRow 'CPU' $s.Cpu "$Cores threads"))
-    $live.Add("            $(Get-Spark $CpuHistory)  $($Col.Dim)history$R")
-    $live.Add("            $(Get-Spark $s.CoreLoad)  $($Col.Dim)cores$R")
+    if ($CpuHistory.Count -gt 1) { $live.Add((Format-GraphRow 'history' $CpuHistory)) }
+    if ($s.CoreLoad.Count -gt 1) { $live.Add((Format-GraphRow 'cores' $s.CoreLoad)) }
     if ($s.Gpu) {
         $g = $s.Gpu
-        $detail = "$($g.Temp)°C · $(Format-Size ($g.MemUsed * 1MB)) / $(Format-Size ($g.MemTotal * 1MB))"
-        if ($g.Power) { $detail += " · $([int]$g.Power) W" }
-        $live.Add((Format-StatRow 'GPU' $g.Util $detail))
+        $parts = @()
+        if ($null -ne $g.Temp) { $parts += '{0:N0}°C' -f $g.Temp }
+        if ($g.MemUsed -and $g.MemTotal) { $parts += "$(Format-Size ($g.MemUsed * 1MB)) / $(Format-Size ($g.MemTotal * 1MB))" }
+        elseif ($g.MemUsed) { $parts += "$(Format-Size ($g.MemUsed * 1MB)) VRAM" }
+        if ($g.Power) { $parts += '{0:N0} W' -f $g.Power }
+        $live.Add((Format-StatRow 'GPU' ([double]$g.Util) ($parts -join ' · ')))
     }
     $live.Add((Format-StatRow 'RAM' $s.MemPct "$(Format-Size $s.MemUsed) / $(Format-Size $s.MemTotal)"))
     $live.Add((Format-StatRow 'DISK' $s.DiskPct "r $(Format-Rate $s.DiskRead) · w $(Format-Rate $s.DiskWrite)"))
-    $live.Add("$Bold$($Col.Text)NET$R          $($Col.Acc)▼$R $((Format-Rate $s.NetDown).PadRight(12)) $($Col.Pur)▲$R $(Format-Rate $s.NetUp)")
+    $live.Add("$Bold$($Col.Text)NET$R         $($Col.Acc)▼$R $((Format-Rate $s.NetDown).PadRight(12)) $($Col.Pur)▲$R $(Format-Rate $s.NetUp)")
     $apps = New-Object System.Collections.Generic.List[string]
     $apps.Add(("$($Col.Dim){0}{1,8}{2,11}$R" -f 'APP'.PadRight(40), 'CPU', 'RAM'))
     foreach ($t in $s.Top) {
@@ -1119,8 +1313,10 @@ function Show-Status {
     $cores = [int](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).NumberOfLogicalProcessors
     $hasNv = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue)
     $hist  = New-Object System.Collections.Generic.List[double]
-    $script:PrevCpu = $null; $script:PrevAt = $null
+    $script:PrevCpu = $null; $script:PrevAt = $null; $script:PrevRaw = $null
+    $script:VramTotal = if ($hasNv) { 0 } else { Get-VramTotal }
     $null = Get-LiveStats $cores $hasNv
+    Start-Sleep -Milliseconds 500
     Show-Title 'Live status'
     $row = Get-Row
     while ($true) {
@@ -1153,16 +1349,7 @@ function Show-Status {
 }
 
 function Get-SteamGameFolders {
-    $root = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
-    if (-not $root) { return }
-    $root = $root -replace '/', '\'
-    $libs = @($root)
-    $vdf = Join-Path $root 'steamapps\libraryfolders.vdf'
-    if (Test-Path -LiteralPath $vdf) {
-        $libs += [regex]::Matches((Get-Content -LiteralPath $vdf -Raw), '"path"\s+"([^"]+)"') |
-                 ForEach-Object { $_.Groups[1].Value -replace '\\\\', '\' }
-    }
-    $libs | Sort-Object -Unique | ForEach-Object { Join-Path $_ 'steamapps\common' } |
+    @(Get-SteamLibraries) | Sort-Object -Unique | ForEach-Object { Join-Path $_ 'steamapps\common' } |
         Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Directory }
 }
 
@@ -1474,10 +1661,12 @@ function Invoke-SuspiciousScan {
         switch ($h.Kind) {
             'app' { if (Invoke-AppUninstall $h.Ref) { Update-AppIndex } }
             'startup' {
-                Backup-RegKey ('Registry::' + (Convert-Path $h.Ref)) "startup_$($h.Name)"
-                Remove-ItemProperty -LiteralPath $h.Ref -Name $h.Name -ErrorAction SilentlyContinue
-                Ok "removed $($h.Name) from startup (backed up)"
-                Write-VoidLog "removed startup entry $($h.Name)"
+                if (-not (Backup-RegKey ('Registry::' + (Convert-Path $h.Ref)) "startup_$($h.Name)")) { Fail "$($h.Name): couldn't back it up, so it was left alone"; continue }
+                try {
+                    Remove-ItemProperty -LiteralPath $h.Ref -Name $h.Name -ErrorAction Stop
+                    Ok "removed $($h.Name) from startup (backed up)"
+                    Write-VoidLog "removed startup entry $($h.Name)"
+                } catch { Fail "$($h.Name): $($_.Exception.Message)" }
             }
             'task' {
                 Disable-ScheduledTask -TaskName $h.Ref.TaskName -TaskPath $h.Ref.TaskPath -ErrorAction SilentlyContinue | Out-Null
@@ -1532,9 +1721,21 @@ function Show-History {
 
 function Remove-Void {
     Show-Title 'Remove VOID'
-    Note 'deletes VOID, its shortcuts, the void command, its history and backups'
+    $saved = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'VOID backups'
+    $backups = @(Get-ChildItem -LiteralPath $BackupDir -File -ErrorAction SilentlyContinue)
+    Note 'deletes VOID, its shortcuts, the void command and its history'
+    if ($backups) { Note "your $($backups.Count) registry backup(s) are kept: they move to $saved" }
     Out-Line
     if (-not (Confirm-Action 'remove VOID from this PC?')) { return }
+    if ($backups) {
+        try {
+            New-Item -ItemType Directory -Force -Path $saved | Out-Null
+            Copy-Item -Path (Join-Path $BackupDir '*') -Destination $saved -Recurse -Force -ErrorAction Stop
+        } catch {
+            Fail "couldn't copy your backups to $saved ($($_.Exception.Message)) - VOID was left installed"
+            Wait-Back; return
+        }
+    }
     Set-Location $env:USERPROFILE
     [Environment]::CurrentDirectory = $env:USERPROFILE
     Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\void.cmd') -Force -ErrorAction SilentlyContinue
@@ -1545,6 +1746,7 @@ function Remove-Void {
     else { 'void.ps1', 'void.cmd', 'void.ico', 'history.log', 'settings.json' | ForEach-Object { Remove-Item -LiteralPath (Join-Path $VoidHome $_) -Force -ErrorAction SilentlyContinue } }
     Out-Line
     Ok 'VOID removed - see you in the void.'
+    if ($backups) { Note "registry backups: $saved" }
     Start-Sleep -Seconds 2
 }
 
@@ -1554,9 +1756,9 @@ if ($Screens) {
     $script:Sys = [pscustomobject]@{ OS = 'Windows 11 Pro'; CPU = 'AMD Ryzen 7 7800X3D'; GPU = 'RTX 4070 SUPER'; RAM = 32 }
     $script:Drives = @([pscustomobject]@{ Letter = 'C:'; Size = 1000GB; Free = 402GB }, [pscustomobject]@{ Letter = 'D:'; Size = 2000GB; Free = 1210GB })
     $script:Junk = @(
-        @('Your temp files', 3.4GB, $true, ''), @('Windows temp files', 412MB, $true, ''), @('Crash dumps', 1.9GB, $true, ''),
+        @('Your temp files', 3.4GB, $true, 'older than a day'), @('Windows temp files', 412MB, $true, 'older than a day'), @('Crash dumps', 1.9GB, $true, ''),
         @('Error reports', 86MB, $true, ''), @('Windows Update leftovers', 2.2GB, $true, ''), @('Delivery Optimization cache', 740MB, $true, ''),
-        @('Browser caches', 1.6GB, $true, 'close browsers first'), @('Discord cache', 750MB, $true, ''),
+        @('Browser caches', 1.1GB, $true, "$($Col.Warn)Chrome open - skipped"), @('Discord cache', 750MB, $true, ''),
         @('npm / pip / yarn caches', 2.4GB, $true, 'redownloaded if needed'), @('Shader caches', 4.0GB, $false, 'games may stutter once'),
         @('Recycle Bin', 610MB, $false, 'empties it for good')
     ) | ForEach-Object {
@@ -1622,11 +1824,47 @@ if ($SelfTest) {
     "widths:  main max $(($widths | Measure-Object -Maximum).Maximum) over $($widths.Count) lines"
     foreach ($name in 'void', 'inferno') { Set-Theme $name; "theme:   $name -> " + ((Get-MainLines)[1] -replace "$E\[[0-9;]*m", '') }
     Set-Theme 'void'
+    $keep = @(Get-KeepFolders)
+    $bad = @($env:USERPROFILE, "$env:USERPROFILE\", [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments'),
+             $env:APPDATA, $env:ProgramFiles, "$env:SystemDrive\", (Split-Path $env:USERPROFILE), $env:SystemRoot, "$env:SystemRoot\System32\drivers") |
+           Where-Object { -not (Test-KeepFolder $_ $keep) }
+    if ($bad) { "FAIL: leftover guard would offer $($bad -join ', ')"; exit 1 }
+    if (Test-KeepFolder "$env:APPDATA\SomeRemovedApp" $keep) { 'FAIL: leftover guard blocks a normal app folder'; exit 1 }
+    $named = (Test-NamedAfter 'D:\Games\Cyberpunk 2077' @('Cyberpunk 2077')) -and (Test-NamedAfter 'C:\Program Files\7-Zip' @((Get-CleanName '7-Zip 23.01 (x64)'), '7-Zip 23.01 (x64)')) -and
+             -not (Test-NamedAfter $env:USERPROFILE @('Discord')) -and -not (Test-NamedAfter 'D:\Games' @('Cyberpunk 2077')) -and
+             -not (Test-NamedAfter 'D:\Games' @('Epic Games Launcher')) -and (Test-NamedAfter 'C:\Program Files\Mozilla Firefox' @('Mozilla Firefox'))
+    if (-not $named) { 'FAIL: install-folder name check'; exit 1 }
+    $fake = Join-Path $env:APPDATA 'VoidSelfTestApp'
+    New-Item -ItemType Directory -Force -Path $fake | Out-Null
+    $found = @(Find-Leftovers @([pscustomobject]@{ Name = 'VoidSelfTestApp 2.1 (x64)'; Publisher = 'Void Test Inc.'; Location = $env:USERPROFILE }) | ForEach-Object Path)
+    Remove-Item -LiteralPath $fake -Recurse -Force
+    if (($found -join '|') -ne $fake) { "FAIL: leftovers for a fake app were '$($found -join ', ')'"; exit 1 }
+    "guard:   $($keep.Count) protected folders; profile, drives, Windows, Program Files and libraries are never offered"
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "void-selftest-$PID"
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    'old', 'new' | ForEach-Object { Set-Content -LiteralPath (Join-Path $tmp "$_.tmp") -Value $_ }
+    $old = Get-Item -LiteralPath (Join-Path $tmp 'old.tmp'); $old.CreationTime = $old.LastWriteTime = (Get-Date).AddDays(-3)
+    $hits = @(Get-JunkEntries $tmp @{ MinAge = 24 } | ForEach-Object Name)
+    Remove-Item -LiteralPath $tmp -Recurse -Force
+    if (($hits -join ',') -ne 'old.tmp') { "FAIL: temp age filter picked '$($hits -join ',')'"; exit 1 }
+    'temp:    files from the last 24 hours are left alone'
     $cores = [int](Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
-    $null = Get-LiveStats $cores $true; Start-Sleep -Milliseconds 900
+    $hasNv = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue)
+    $script:VramTotal = Get-VramTotal
+    $null = Get-LiveStats $cores $hasNv; Start-Sleep -Milliseconds 900
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $st = Get-LiveStats $cores ([bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue))
-    "stats:   one frame took $($sw.ElapsedMilliseconds) ms"
+    $st = Get-LiveStats $cores $hasNv
+    "stats:   one frame took $($sw.ElapsedMilliseconds) ms · cpu $([int]$st.Cpu)% · $($st.CoreLoad.Count) cores · disk $([int]$st.DiskPct)% · gpu $(if ($st.Gpu) { "$([int]$st.Gpu.Util)%" } else { 'none' })"
+    if ($st.Cpu -lt 0 -or $st.Cpu -gt 100 -or $st.DiskPct -lt 0 -or $st.DiskPct -gt 100) { 'FAIL: a reading is out of range'; exit 1 }
+    if (-not $hasNv) {
+        $script:PrevRaw = $null; $null = Get-LiveStats $cores $false; Start-Sleep -Milliseconds 300
+        $g = (Get-LiveStats $cores $false).Gpu
+        "gpu:     engine counters -> $(if ($g) { "$([int]$g.Util)% · $([int]$g.MemUsed) MB" } else { 'no GPU counters on this machine' })"
+    } else {
+        $a = Get-RawCounters $true; Start-Sleep -Milliseconds 300; $b = Get-RawCounters $true
+        $g = Get-EngineGpu $a $b
+        "gpu:     nvidia-smi in use; engine counters would read $(if ($g) { "$([int]$g.Util)%" } else { 'nothing' })"
+    }
     '--- status frame ---'
     Get-StatusLines $st (Get-Health $st) @(10, 30, 50, 70, 95) $cores
     '--- main screen ---'

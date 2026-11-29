@@ -28,6 +28,13 @@ jobs:
           echo "--- $(wc -l < render.txt) lines, STORAGE found: $(grep -c STORAGE render.txt || true)"
           perl -pe 's/\e\[[0-9;]*m//g' render.txt | head -45
           grep -q STORAGE render.txt
+      - name: App icon and VOID.app build
+        run: |
+          iconutil -c iconset mac/app/AppIcon.icns -o "$RUNNER_TEMP/AppIcon.iconset"
+          ls "$RUNNER_TEMP/AppIcon.iconset"
+          sips -g pixelWidth -g pixelHeight assets/void-app-icon.png
+          bash mac/build-app.sh test
+          test -f dist/VOID-macOS.dmg
 
   test-windows:
     runs-on: windows-latest

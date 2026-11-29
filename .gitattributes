@@ -5,3 +5,5 @@
 *.png binary
 *.gif binary
 *.icns binary
+*.ico binary
+*.svg text eol=lf
